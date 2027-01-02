@@ -1004,13 +1004,16 @@ test.describe('internal data-katha-* attribute isolation (SEC-01)', () => {
     const inspected = await chapterFrame.evaluate(() => {
       const spoofedLink = document.querySelector('#spoofed-reader-styles');
       const readerStylesLinks = Array.from(document.head.querySelectorAll('link[data-katha-reader-styles]'));
+      const adoptedReaderStylesCount = Array.isArray(document.adoptedStyleSheets)
+        ? document.adoptedStyleSheets.length
+        : 0;
       const charEl = document.querySelector('#spoofed-character-el');
       const img = document.querySelector('#spoofed-img');
       const readAloudSpan = document.querySelector('#spoofed-read-aloud');
       return {
         spoofedLinkHasReaderStyles: spoofedLink?.hasAttribute('data-katha-reader-styles') ?? null,
         spoofedLinkDataFootnote: spoofedLink?.getAttribute('data-footnote') ?? null,
-        readerStylesCount: readerStylesLinks.length,
+        readerStylesCount: adoptedReaderStylesCount + readerStylesLinks.length,
         readerStylesHasPrintMedia: readerStylesLinks.some((link) => link.getAttribute('media') === 'print'),
         rootDataKatha: document.documentElement.getAttribute('data-katha'),
         rootNsHashBound: document.documentElement.getAttribute('x:data-katha-hash-focus-bound'),

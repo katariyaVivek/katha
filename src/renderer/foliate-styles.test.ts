@@ -908,4 +908,109 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     expect(noneContrastSection).not.toContain('#ffea00');
     expect(noneContrastSection).toContain('background-color: transparent !important;');
   });
+
+  it('injects synchronous @layer adoptedStyleSheets and updates them via replaceSync without blob URLs', () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+
+    class FakeCSSStyleSheet {
+      text = '';
+      replaceSync(cssText: string) {
+        this.text = cssText;
+      }
+    }
+
+    const createAdoptableDoc = () => {
+      const { doc, headChildren } = createFakeDocWithHead();
+      const adoptableDoc = Object.assign(doc, {
+        adoptedStyleSheets: [] as FakeCSSStyleSheet[],
+        defaultView: {
+          CSSStyleSheet: FakeCSSStyleSheet,
+        },
+      }) as unknown as Document & { adoptedStyleSheets: FakeCSSStyleSheet[] };
+      return { doc: adoptableDoc, headChildren };
+    };
+
+    try {
+      const initialCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+      const manager = createReaderStylesManager(initialCss);
+      const { doc: doc1, headChildren: head1 } = createAdoptableDoc();
+      const { doc: doc2, headChildren: head2 } = createAdoptableDoc();
+
+      manager.injectIntoDocument(doc1);
+      // Calling injectIntoDocument again on the same document is idempotent
+      manager.injectIntoDocument(doc1);
+
+      expect(head1).toHaveLength(0);
+      expect(doc1.adoptedStyleSheets).toHaveLength(1);
+      expect(doc1.adoptedStyleSheets[0]!.text).toContain('@layer katha-reader {');
+      expect(doc1.adoptedStyleSheets[0]!.text).toContain(initialCss);
+      expect(createSpy).not.toHaveBeenCalled();
+
+      const updatedCss = buildReaderContentStyles({ ...DEFAULT_READING_TYPOGRAPHY, fontSize: 130 }, 'dark');
+      manager.updateStyles(updatedCss, [doc1, doc2]);
+
+      expect(head1).toHaveLength(0);
+      expect(head2).toHaveLength(0);
+      expect(doc1.adoptedStyleSheets).toHaveLength(1);
+      expect(doc2.adoptedStyleSheets).toHaveLength(1);
+      expect(doc1.adoptedStyleSheets[0]!.text).toContain('font-size: 130% !important;');
+      expect(doc2.adoptedStyleSheets[0]!.text).toContain('background-color: #1b1917 !important;');
+      expect(createSpy).not.toHaveBeenCalled();
+    } finally {
+      createSpy.mockRestore();
+    }
+  });
+
+  it('batches all getComputedStyle reads before any attribute writes in markJustifiedElements', () => {
+    const events: string[] = [];
+
+    const makeEl = (label: string, writingMode: string, textAlign: string) => {
+      const attrs = new Map<string, string>();
+      return {
+        label,
+        writingMode,
+        textAlign,
+        attrs,
+        setAttribute(name: string, value: string) {
+          events.push(`write:${label}:set:${name}`);
+          attrs.set(name, value);
+        },
+        removeAttribute(name: string) {
+          events.push(`write:${label}:remove:${name}`);
+          attrs.delete(name);
+        },
+        getAttribute(name: string) {
+          return attrs.get(name) ?? null;
+        },
+      };
+    };
+
+    const htmlEl = makeEl('html', 'horizontal-tb', 'start');
+    const bodyEl = makeEl('body', 'horizontal-tb', 'start');
+    const p1 = makeEl('p1', 'horizontal-tb', 'justify');
+    const p2 = makeEl('p2', 'vertical-rl', 'justify');
+
+    const fakeDoc = {
+      documentElement: htmlEl,
+      body: bodyEl,
+      querySelectorAll: () => [p1, p2],
+      defaultView: {
+        getComputedStyle(el: ReturnType<typeof makeEl>) {
+          events.push(`read:${el.label}`);
+          return { writingMode: el.writingMode, textAlign: el.textAlign };
+        },
+      },
+    } as unknown as Document;
+
+    markJustifiedElements(fakeDoc);
+
+    const firstWriteIndex = events.findIndex((e) => e.startsWith('write:'));
+    const lastReadIndex = events.reduce((acc, e, idx) => (e.startsWith('read:') ? idx : acc), -1);
+    expect(lastReadIndex).toBeGreaterThan(-1);
+    expect(firstWriteIndex).toBeGreaterThan(lastReadIndex);
+    expect(bodyEl.getAttribute('data-katha-horizontal-tb')).toBe('true');
+    expect(p1.getAttribute('data-katha-was-justified')).toBe('true');
+    expect(p2.getAttribute('data-katha-non-horizontal')).toBe('true');
+    expect(p2.getAttribute('data-katha-was-justified')).toBeNull();
+  });
 });

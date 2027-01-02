@@ -180,6 +180,10 @@ let setBookmarkedCalls: boolean[] = [];
 let bookmarksOpenState = false;
 let whosWhoOpenState = false;
 let statusCalls: string[] = [];
+let statusOptionCalls: Array<{
+  message: string;
+  options?: { userAction?: boolean; visual?: boolean } | undefined;
+}> = [];
 let errorCalls: string[] = [];
 let readAloudStates: string[] = [];
 let suppressionStates: boolean[] = [];
@@ -363,9 +367,14 @@ vi.mock('./status-region', () => ({
         suppressionStates.push(next);
       },
       isPoliteAnnouncementsSuppressed: () => suppressed,
-      announceStatus: (message: string, _undoAction?: unknown, options?: { userAction?: boolean }) => {
+      announceStatus: (
+        message: string,
+        _undoAction?: unknown,
+        options?: { userAction?: boolean; visual?: boolean },
+      ) => {
         if (!suppressed || options?.userAction) {
           statusCalls.push(message);
+          statusOptionCalls.push({ message, options });
         }
       },
       announceError: (message: string) => {
@@ -8118,6 +8127,95 @@ describe('initKathaApp search coordination', () => {
           | undefined;
         const tomasChar = lastChars?.find((c) => c.mainName.includes('Tomas'));
         expect(tomasChar?.speakingLineCount).toBe(1);
+      });
+    } finally {
+      globalThis.Worker = originalWorker;
+    }
+  });
+
+  it('warms up analysis during file open and announces opening and post-save status visibly', async () => {
+    setupControllerDom();
+    statusOptionCalls = [];
+
+    const originalWorker = globalThis.Worker;
+    const workerConstructed = vi.fn();
+    class SpyWorker {
+      constructor() {
+        workerConstructed();
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      postMessage() {}
+      terminate() {}
+    }
+    globalThis.Worker = SpyWorker as unknown as typeof Worker;
+
+    try {
+      const deferredOpen = createDeferred<BookSession>();
+      const renderer: BookRenderer = {
+        engineName: 'mock',
+        open: vi.fn(() => deferredOpen.promise),
+      };
+      createBookRendererMock.mockReturnValue(renderer);
+
+      const store = {
+        listBooks: vi.fn(async () => []),
+        getBook: vi.fn(async () => null),
+        saveBook: vi.fn(async () => ({
+          id: 'book-saved-1',
+          title: 'Harbor Light',
+          authors: ['Mira Solis'],
+          fileName: 'harbor-light.epub',
+          sizeBytes: 4,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        })),
+        listBookmarks: vi.fn(async () => []),
+        listHighlights: vi.fn(async () => []),
+        listIllustrations: vi.fn(async () => []),
+        removeBook: vi.fn(async () => {}),
+        touchBook: vi.fn(async () => {}),
+      } as unknown as LibraryStore;
+
+      const positionStore = {
+        reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, position: null })),
+        getActiveBook: vi.fn(async () => null),
+        getPosition: vi.fn(async () => null),
+        savePosition: vi.fn(async () => {}),
+        removeBookPosition: vi.fn(async () => {}),
+        setActiveBook: vi.fn(async () => {}),
+      } as unknown as ReadingPositionStore;
+
+      initKathaApp({ store, positionStore });
+      await flushMicrotasks();
+
+      const fakeFile = {
+        name: 'harbor-light.epub',
+        size: 4,
+        arrayBuffer: async () => new ArrayBuffer(4),
+      } as unknown as File;
+
+      capturedLibraryHandlers!.onFileSelected(fakeFile);
+      await flushMicrotasks();
+
+      // Analysis worker warmup starts during book open so worker/module fetches complete before reading interactions.
+      expect(workerConstructed).toHaveBeenCalledTimes(1);
+
+      deferredOpen.resolve(createFakeSession('Harbor Light'));
+      await vi.waitFor(() => {
+        const openingCall = statusOptionCalls.find((c) =>
+          c.message.includes('Opened "Harbor Light" — saving to your library.'),
+        );
+        expect(openingCall).toBeDefined();
+        expect(openingCall?.options).toBeUndefined();
+      });
+
+      await vi.waitFor(() => {
+        const savedCall = statusOptionCalls.find((c) =>
+          c.message.includes('Opened "Harbor Light" and saved to your library.'),
+        );
+        expect(savedCall).toBeDefined();
+        expect(savedCall?.options).toBeUndefined();
       });
     } finally {
       globalThis.Worker = originalWorker;

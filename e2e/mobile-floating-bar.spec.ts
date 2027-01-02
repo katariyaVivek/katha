@@ -269,7 +269,28 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
 
       // 3. Edge taps (< 25% and > 75%) do NOT toggle chrome (cooperate with tap zones)
       const vpBox = (await page.locator('#reader-viewport').boundingBox())!;
-      const midY = vpBox.y + vpBox.height * 0.5;
+      const chapterFrame = await waitForChapterFrame(page, 'Paragraph 1: The harbor bells');
+      const midY = await (async () => {
+        const defaultY = vpBox.y + vpBox.height * 0.5;
+        const frameRect = await chapterFrame.evaluate(() => ({
+          top: window.frameElement?.getBoundingClientRect().top ?? 0,
+          left: window.frameElement?.getBoundingClientRect().left ?? 0,
+        }));
+        for (const offset of [0, -16, 16, -32, 32, -48, 48]) {
+          const candidateY = defaultY + offset;
+          const isInteractive = await chapterFrame.evaluate(
+            ({ x, y }) => {
+              const el = document.elementFromPoint(x, y);
+              return Boolean(el?.closest('a, button, [data-katha-character-name]'));
+            },
+            { x: vp.width * 0.5 - frameRect.left, y: candidateY - frameRect.top },
+          );
+          if (!isInteractive) {
+            return candidateY;
+          }
+        }
+        return defaultY;
+      })();
       await page.mouse.click(vp.width * 0.12, midY);
       await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
       await page.mouse.click(vp.width * 0.88, midY);
