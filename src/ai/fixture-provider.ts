@@ -59,7 +59,10 @@ export function computeAiRequestKey(request: AiStoryAnalysisRequest): string {
       quoteId: a.quoteId,
       speaker: a.speaker,
       characterId: a.characterId,
+      ...(a.confidence !== undefined ? { confidence: a.confidence } : {}),
+      ...(a.addressee !== undefined ? { addressee: a.addressee } : {}),
       ...(a.addresseeCharacterId !== undefined ? { addresseeCharacterId: a.addresseeCharacterId } : {}),
+      ...(a.addresseeConfidence !== undefined ? { addresseeConfidence: a.addresseeConfidence } : {}),
     })),
   });
 

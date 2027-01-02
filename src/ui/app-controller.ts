@@ -51,6 +51,7 @@ import type {
   CharacterAppearanceLocation,
   WhosWhoCharacter,
   WhosWhoCharacterRelation,
+  WhosWhoFamilyLink,
   WhosWhoFamilyTree,
 } from '../analysis/whos-who';
 import {
@@ -838,8 +839,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onUndoAiMerge: (character) => {
         void handleUndoAiMerge(character);
       },
+      onEditAiRelation: (character, relation, nextLabel) => {
+        void handleEditAiRelation(character, relation, nextLabel);
+      },
       onRemoveAiRelation: (character, relation) => {
         void handleRemoveAiRelation(character, relation);
+      },
+      onEditAiFamilyLink: (link, nextLabel) => {
+        void handleEditAiFamilyLink(link, nextLabel);
+      },
+      onRemoveAiFamilyLink: (link) => {
+        void handleRemoveAiFamilyLink(link);
       },
       onSelectWhosWhoPassage: (description, location, characterId) => {
         void handleSelectWhosWhoPassage(description, location, characterId);
@@ -2386,11 +2396,35 @@ export function initKathaApp(options?: AppControllerOptions): void {
     );
   };
 
-  const handleRemoveAiRelation = async (
-    character: WhosWhoCharacter,
-    relation: WhosWhoCharacterRelation,
+  const persistAiRelationEdit = async (
+    sourceId: string,
+    targetId: string,
+    nextLabel: string,
+    statusMessage: string,
   ): Promise<void> => {
-    const key = buildAiRelationCorrectionKey(character.id, relation.targetCharacterId);
+    const trimmed = clampCorrectionText(nextLabel, AI_CORRECTIONS_LIMITS.maxRelationLabelLength);
+    if (trimmed.length === 0) {
+      return;
+    }
+    const key = buildAiRelationCorrectionKey(sourceId, targetId);
+    await applyAiCorrectionAndRerender(
+      (prev) => ({
+        ...prev,
+        relations: {
+          ...prev.relations,
+          [key]: { action: 'edit', label: trimmed },
+        },
+      }),
+      statusMessage,
+    );
+  };
+
+  const persistAiRelationRemove = async (
+    sourceId: string,
+    targetId: string,
+    statusMessage: string,
+  ): Promise<void> => {
+    const key = buildAiRelationCorrectionKey(sourceId, targetId);
     await applyAiCorrectionAndRerender(
       (prev) => ({
         ...prev,
@@ -2399,7 +2433,51 @@ export function initKathaApp(options?: AppControllerOptions): void {
           [key]: { action: 'remove' },
         },
       }),
+      statusMessage,
+    );
+  };
+
+  const handleEditAiRelation = async (
+    character: WhosWhoCharacter,
+    relation: WhosWhoCharacterRelation,
+    nextLabel: string,
+  ): Promise<void> => {
+    await persistAiRelationEdit(
+      character.id,
+      relation.targetCharacterId,
+      nextLabel,
+      `Saved updated connection between ${character.mainName} and ${relation.targetName}.`,
+    );
+  };
+
+  const handleRemoveAiRelation = async (
+    character: WhosWhoCharacter,
+    relation: WhosWhoCharacterRelation,
+  ): Promise<void> => {
+    await persistAiRelationRemove(
+      character.id,
+      relation.targetCharacterId,
       `Removed AI connection between ${character.mainName} and ${relation.targetName}.`,
+    );
+  };
+
+  const handleEditAiFamilyLink = async (
+    link: WhosWhoFamilyLink,
+    nextLabel: string,
+  ): Promise<void> => {
+    await persistAiRelationEdit(
+      link.sourceId,
+      link.targetId,
+      nextLabel,
+      `Saved updated family link between ${link.sourceName} and ${link.targetName}.`,
+    );
+  };
+
+  const handleRemoveAiFamilyLink = async (link: WhosWhoFamilyLink): Promise<void> => {
+    await persistAiRelationRemove(
+      link.sourceId,
+      link.targetId,
+      `Removed AI family link between ${link.sourceName} and ${link.targetName}.`,
     );
   };
 

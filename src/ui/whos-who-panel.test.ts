@@ -3248,4 +3248,483 @@ describe("Who's who panel", () => {
 
     expect(dom.wasInnerHtmlAssigned()).toBe(false);
   });
+
+  it('renders Edit and Remove controls and Edited badges for AI and user-edited relations across List, Map, and Family tabs with unique DOM IDs', () => {
+    const dom = installStubDom();
+    const onEditAiRelation = vi.fn();
+    const onRemoveAiRelation = vi.fn();
+    const onEditAiFamilyLink = vi.fn();
+    const onRemoveAiFamilyLink = vi.fn();
+
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onSelectRelation: vi.fn(),
+      onSelectPassage: vi.fn(),
+      onEditAiRelation,
+      onRemoveAiRelation,
+      onEditAiFamilyLink,
+      onRemoveAiFamilyLink,
+    });
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-clara',
+        mainName: 'Clara Vance',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 120,
+        mentionCount: 5,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 120, sectionTitle: 'Chapter 2' },
+        relations: [
+          {
+            targetCharacterId: 'char-rowan',
+            targetName: 'Captain Rowan',
+            kind: 'explicit',
+            label: 'sister of',
+            source: 'ai',
+            count: 1,
+            evidenceOffset: 30,
+            passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+          },
+          {
+            targetCharacterId: 'char-mira',
+            targetName: 'Mira Solis',
+            kind: 'explicit',
+            label: 'cousin of',
+            source: 'user',
+            count: 1,
+            evidenceOffset: 60,
+            passage: { sectionIndex: 0, characterOffset: 60, sectionTitle: 'Chapter 1' },
+          },
+          {
+            targetCharacterId: 'char-owen',
+            targetName: 'Owen Hale',
+            kind: 'explicit',
+            label: 'brother of',
+            source: 'rules',
+            count: 1,
+            evidenceOffset: 90,
+            passage: { sectionIndex: 1, characterOffset: 90, sectionTitle: 'Chapter 2' },
+          },
+        ],
+      },
+      {
+        id: 'char-rowan',
+        mainName: 'Captain Rowan',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 110,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 110, sectionTitle: 'Chapter 2' },
+      },
+      {
+        id: 'char-mira',
+        mainName: 'Mira Solis',
+        aliases: [],
+        firstAppearanceOffset: 20,
+        lastAppearanceOffset: 100,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 20, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 100, sectionTitle: 'Chapter 2' },
+      },
+      {
+        id: 'char-owen',
+        mainName: 'Owen Hale',
+        aliases: [],
+        firstAppearanceOffset: 25,
+        lastAppearanceOffset: 95,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 25, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 95, sectionTitle: 'Chapter 2' },
+      },
+    ];
+
+    panel.setHidden(false);
+    panel.setCharacters(characters);
+
+    // Every element with an id inside the panel must be globally unique across List, Map, and Family tabs
+    const allIds: string[] = [];
+    const collectIds = (node: StubElement) => {
+      if (node.id) {
+        allIds.push(node.id);
+      }
+      for (const child of node.children) {
+        if ('tagName' in child) {
+          collectIds(child as StubElement);
+        }
+      }
+    };
+    collectIds(panel.root as unknown as StubElement);
+    expect(new Set(allIds).size).toBe(allIds.length);
+
+    // Verify List tab controls and badges
+    const listEl = panel.list as unknown as StubElement;
+    const listRelItems = findElementsByTag(listEl, 'LI').filter((li) => li.className === 'whos-who-relation-item');
+    expect(listRelItems).toHaveLength(3);
+
+    // AI relation: AI badge + Edit + Remove
+    expect(listRelItems[0]!.dataset.aiSource).toBe('ai');
+    expect(findElementsByTag(listRelItems[0]!, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(1);
+    const listAiBtns = findElementsByTag(listRelItems[0]!, 'BUTTON').filter((b) =>
+      b.attributes['aria-label']?.includes('Sister of Captain Rowan'),
+    );
+    expect(listAiBtns.map((b) => b.textContent)).toEqual(['Edit', 'Remove']);
+
+    // User-edited relation: Edited badge + Edit + Remove
+    expect(listRelItems[1]!.dataset.aiSource).toBe('user');
+    const listEditedBadges = findElementsByTag(listRelItems[1]!, 'SPAN').filter(
+      (s) => s.className === 'whos-who-edited-badge',
+    );
+    expect(listEditedBadges).toHaveLength(1);
+    expect(listEditedBadges[0]!.textContent).toBe('Edited');
+    const listUserBtns = findElementsByTag(listRelItems[1]!, 'BUTTON').filter((b) =>
+      b.attributes['aria-label']?.includes('Cousin of Mira Solis'),
+    );
+    expect(listUserBtns.map((b) => b.textContent)).toEqual(['Edit', 'Remove']);
+
+    // Rule-based relation: no badges and no buttons
+    expect(listRelItems[2]!.dataset.aiSource).toBeUndefined();
+    expect(findElementsByTag(listRelItems[2]!, 'BUTTON')).toHaveLength(0);
+    expect(findElementsByTag(listRelItems[2]!, 'FORM')).toHaveLength(0);
+
+    // Edit & save in List tab
+    listAiBtns[0]!.listeners.click?.[0]?.({});
+    const listForm = findElementsByTag(listRelItems[0]!, 'FORM')[0]!;
+    const listInput = findElementsByTag(listForm, 'INPUT')[0]! as StubElement & { value: string };
+    expect(listForm.hidden).toBe(false);
+    expect(listInput.value).toBe('sister of');
+    listInput.value = '  mentor of  ';
+    listForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onEditAiRelation).toHaveBeenCalledTimes(1);
+    expect(onEditAiRelation.mock.calls[0]![0].id).toBe('char-clara');
+    expect(onEditAiRelation.mock.calls[0]![1].targetCharacterId).toBe('char-rowan');
+    expect(onEditAiRelation.mock.calls[0]![2]).toBe('mentor of');
+
+    // Remove in List tab (on user-edited relation too)
+    listUserBtns[1]!.listeners.click?.[0]?.({});
+    expect(onRemoveAiRelation).toHaveBeenCalledTimes(1);
+    expect(onRemoveAiRelation.mock.calls[0]![1].targetCharacterId).toBe('char-mira');
+
+    // Verify Map tab controls and edit/remove callbacks
+    panel.setActiveTab('map');
+    const mapListEl = panel.mapList as unknown as StubElement;
+    const mapRelItems = findElementsByTag(mapListEl, 'LI').filter((li) => li.className === 'whos-who-relation-item');
+    expect(mapRelItems).toHaveLength(3);
+    expect(findElementsByTag(mapRelItems[1]!, 'SPAN').filter((s) => s.className === 'whos-who-edited-badge')).toHaveLength(1);
+    expect(findElementsByTag(mapRelItems[2]!, 'BUTTON')).toHaveLength(0);
+
+    const mapAiEditBtn = findElementsByTag(mapRelItems[0]!, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    mapAiEditBtn.listeners.click?.[0]?.({});
+    const mapForm = findElementsByTag(mapRelItems[0]!, 'FORM')[0]!;
+    const mapInput = findElementsByTag(mapForm, 'INPUT')[0]! as StubElement & { value: string };
+    mapInput.value = 'aunt of';
+    mapForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onEditAiRelation).toHaveBeenCalledTimes(2);
+    expect(onEditAiRelation.mock.calls[1]![2]).toBe('aunt of');
+
+    // Verify Family tab controls, badges, and edit/remove callbacks
+    panel.setActiveTab('family');
+    const familyListEl = panel.familyList as unknown as StubElement;
+    const famRelItems = findElementsByTag(familyListEl, 'LI').filter((li) => li.className === 'whos-who-relation-item');
+    expect(famRelItems.length).toBeGreaterThanOrEqual(3);
+
+    const aiFamItem = famRelItems.find((li) => li.dataset.aiSource === 'ai')!;
+    const userFamItem = famRelItems.find((li) => li.dataset.aiSource === 'user')!;
+    const ruleFamItem = famRelItems.find((li) => li.dataset.aiSource === undefined)!;
+    expect(aiFamItem).toBeDefined();
+    expect(userFamItem).toBeDefined();
+    expect(ruleFamItem).toBeDefined();
+
+    expect(findElementsByTag(aiFamItem, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(1);
+    expect(findElementsByTag(userFamItem, 'SPAN').filter((s) => s.className === 'whos-who-edited-badge')).toHaveLength(1);
+    expect(findElementsByTag(ruleFamItem, 'BUTTON')).toHaveLength(0);
+
+    const famEditBtn = findElementsByTag(aiFamItem, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    const famRemoveBtn = findElementsByTag(userFamItem, 'BUTTON').find((b) => b.textContent === 'Remove')!;
+    famEditBtn.listeners.click?.[0]?.({});
+    const famForm = findElementsByTag(aiFamItem, 'FORM')[0]!;
+    const famInput = findElementsByTag(famForm, 'INPUT')[0]! as StubElement & { value: string };
+    famInput.value = 'mother of';
+    famForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onEditAiFamilyLink).toHaveBeenCalledTimes(1);
+    expect(onEditAiFamilyLink.mock.calls[0]![1]).toBe('mother of');
+
+    famRemoveBtn.listeners.click?.[0]?.({});
+    expect(onRemoveAiFamilyLink).toHaveBeenCalledTimes(1);
+
+    // WCAG 2.2 SC 2.5.3: visible text must appear verbatim in aria-label on all Family buttons
+    for (const btn of findElementsByTag(familyListEl, 'BUTTON')) {
+      const ariaLabel = btn.attributes['aria-label'];
+      if (ariaLabel) {
+        expect(ariaLabel).toContain(btn.textContent);
+      }
+    }
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
+
+  it('validates empty relation labels, enforces single-open-form, and supports isEditing/cancelEditing across List, Map, and Family tabs', () => {
+    const dom = installStubDom();
+    const onEditAiRelation = vi.fn();
+    const onEditAiFamilyLink = vi.fn();
+
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onEditAiRelation,
+      onEditAiFamilyLink,
+    });
+
+    panel.setHidden(false);
+    panel.setCharacters([
+      {
+        id: 'char-clara',
+        mainName: 'Clara Vance',
+        aliases: [],
+        descriptionSoFar: 'Harbor watchkeeper.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 80,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 80, sectionTitle: 'Chapter 1' },
+        relations: [
+          {
+            targetCharacterId: 'char-rowan',
+            targetName: 'Captain Rowan',
+            kind: 'explicit',
+            label: 'sister of',
+            source: 'ai',
+            count: 1,
+            evidenceOffset: 30,
+            passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+          },
+        ],
+      },
+      {
+        id: 'char-rowan',
+        mainName: 'Captain Rowan',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 70,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 70, sectionTitle: 'Chapter 1' },
+      },
+    ]);
+
+    const listEl = panel.list as unknown as StubElement;
+    const editDescBtn = findElementsByTag(listEl, 'BUTTON').find(
+      (b) => b.attributes['aria-label'] === 'Edit description for Clara Vance',
+    )!;
+    const listRelItem = findElementsByTag(listEl, 'LI').find((li) => li.className === 'whos-who-relation-item')!;
+    const listRelEditBtn = findElementsByTag(listRelItem, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    const listRelForm = findElementsByTag(listRelItem, 'FORM')[0]!;
+    const listRelInput = findElementsByTag(listRelForm, 'INPUT')[0]! as StubElement & { value: string };
+    const listRelError = findElementsByTag(listRelForm, 'P').find((p) => p.attributes.role === 'alert')!;
+
+    // Opening relation edit form closes previously open description form
+    editDescBtn.listeners.click?.[0]?.({});
+    expect(editDescBtn.attributes['aria-expanded']).toBe('true');
+    listRelEditBtn.listeners.click?.[0]?.({});
+    expect(editDescBtn.attributes['aria-expanded']).toBe('false');
+    expect(listRelEditBtn.attributes['aria-expanded']).toBe('true');
+    expect(listRelForm.hidden).toBe(false);
+    expect(panel.isEditing()).toBe(true);
+
+    // Whitespace submit shows role="alert" validation error and keeps form open
+    listRelInput.value = '   ';
+    listRelForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onEditAiRelation).not.toHaveBeenCalled();
+    expect(listRelForm.hidden).toBe(false);
+    expect(listRelError.hidden).toBe(false);
+    expect(listRelError.textContent).toBe('Enter a relation label before saving.');
+    expect(listRelInput.attributes['aria-invalid']).toBe('true');
+    expect(listRelInput.attributes['aria-describedby']).toBe(listRelError.id);
+    expect(dom.getActiveElement()).toBe(listRelInput);
+
+    // Typing clears validation error
+    listRelInput.value = 'ally of';
+    listRelInput.listeners.input?.[0]?.({});
+    expect(listRelError.hidden).toBe(true);
+    expect(listRelInput.attributes['aria-invalid']).toBeUndefined();
+
+    // cancelEditing in List tab closes form and restores focus to Edit button
+    expect(panel.cancelEditing({ restoreFocus: true })).toBe(true);
+    expect(listRelForm.hidden).toBe(true);
+    expect(listRelEditBtn.attributes['aria-expanded']).toBe('false');
+    expect(panel.isEditing()).toBe(false);
+    expect(dom.getActiveElement()).toBe(listRelEditBtn);
+
+    // Map tab: isEditing and cancelEditing
+    panel.setActiveTab('map');
+    const mapListEl = panel.mapList as unknown as StubElement;
+    const mapRelItem = findElementsByTag(mapListEl, 'LI').find((li) => li.className === 'whos-who-relation-item')!;
+    const mapRelEditBtn = findElementsByTag(mapRelItem, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    const mapRelForm = findElementsByTag(mapRelItem, 'FORM')[0]!;
+    mapRelEditBtn.listeners.click?.[0]?.({});
+    expect(panel.isEditing()).toBe(true);
+    expect(mapRelForm.hidden).toBe(false);
+    expect(panel.cancelEditing({ restoreFocus: true })).toBe(true);
+    expect(panel.isEditing()).toBe(false);
+    expect(mapRelForm.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(mapRelEditBtn);
+
+    // Family tab: validation, isEditing, and cancelEditing
+    panel.setActiveTab('family');
+    const familyListEl = panel.familyList as unknown as StubElement;
+    const famRelItem = findElementsByTag(familyListEl, 'LI').find((li) => li.className === 'whos-who-relation-item')!;
+    const famEditBtn = findElementsByTag(famRelItem, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    const famForm = findElementsByTag(famRelItem, 'FORM')[0]!;
+    const famInput = findElementsByTag(famForm, 'INPUT')[0]! as StubElement & { value: string };
+    const famError = findElementsByTag(famForm, 'P').find((p) => p.attributes.role === 'alert')!;
+    famEditBtn.listeners.click?.[0]?.({});
+    expect(panel.isEditing()).toBe(true);
+    famInput.value = '';
+    famForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onEditAiFamilyLink).not.toHaveBeenCalled();
+    expect(famError.hidden).toBe(false);
+    expect(panel.cancelEditing({ restoreFocus: true })).toBe(true);
+    expect(famForm.hidden).toBe(true);
+    expect(famError.hidden).toBe(true);
+    expect(panel.isEditing()).toBe(false);
+    expect(dom.getActiveElement()).toBe(famEditBtn);
+  });
+
+  it('restores focus cleanly after editing or removing relations and family links, including when the Family tab disappears', () => {
+    const dom = installStubDom();
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+    });
+
+    const makeCharacters = (
+      claraRowanRel: NonNullable<WhosWhoCharacter['relations']>,
+    ): WhosWhoCharacter[] => [
+      {
+        id: 'char-clara',
+        mainName: 'Clara Vance',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 80,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 80, sectionTitle: 'Chapter 1' },
+        relations: claraRowanRel,
+      },
+      {
+        id: 'char-rowan',
+        mainName: 'Captain Rowan',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 70,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 70, sectionTitle: 'Chapter 1' },
+      },
+    ];
+
+    panel.setHidden(false);
+    panel.setCharacters(
+      makeCharacters([
+        {
+          targetCharacterId: 'char-rowan',
+          targetName: 'Captain Rowan',
+          kind: 'explicit',
+          label: 'sister of',
+          source: 'ai',
+          count: 1,
+          evidenceOffset: 30,
+          passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+        },
+      ]),
+    );
+
+    // 1. List tab: focus inside relation edit form restores to replacement Edit button on re-render
+    const listEl = panel.list as unknown as StubElement;
+    const listEditBtn = findElementsByTag(listEl, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    listEditBtn.listeners.click?.[0]?.({});
+    panel.setCharacters(
+      makeCharacters([
+        {
+          targetCharacterId: 'char-rowan',
+          targetName: 'Captain Rowan',
+          kind: 'explicit',
+          label: 'aunt of',
+          source: 'user',
+          count: 1,
+          evidenceOffset: 30,
+          passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+        },
+      ]),
+    );
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe(
+      'Edit connection Aunt of Captain Rowan for Clara Vance',
+    );
+
+    // 2. Map tab: focus inside relation edit form restores to replacement Edit button on re-render
+    panel.setActiveTab('map');
+    const mapListEl = panel.mapList as unknown as StubElement;
+    const mapEditBtn = findElementsByTag(mapListEl, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    mapEditBtn.listeners.click?.[0]?.({});
+    panel.setCharacters(
+      makeCharacters([
+        {
+          targetCharacterId: 'char-rowan',
+          targetName: 'Captain Rowan',
+          kind: 'explicit',
+          label: 'mother of',
+          source: 'user',
+          count: 1,
+          evidenceOffset: 30,
+          passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+        },
+      ]),
+    );
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe(
+      'Edit connection Mother of Captain Rowan for Clara Vance',
+    );
+
+    // 3. Family tab: editing kinship label restores focus to the same pair's replacement Edit button
+    panel.setActiveTab('family');
+    const familyListEl = panel.familyList as unknown as StubElement;
+    const famEditBtn = findElementsByTag(familyListEl, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    famEditBtn.listeners.click?.[0]?.({});
+    panel.setCharacters(
+      makeCharacters([
+        {
+          targetCharacterId: 'char-rowan',
+          targetName: 'Captain Rowan',
+          kind: 'explicit',
+          label: 'sister of',
+          source: 'user',
+          count: 1,
+          evidenceOffset: 30,
+          passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+        },
+      ]),
+    );
+    expect(panel.getActiveTab()).toBe('family');
+    expect(dom.getActiveElement()?.attributes['aria-label']).toContain('Edit family link');
+
+    // 4. Family tab: editing kinship label to non-kinship removes the Family tab and focuses heading cleanly
+    const famEditBtn2 = findElementsByTag(familyListEl, 'BUTTON').find((b) => b.textContent === 'Edit')!;
+    famEditBtn2.listeners.click?.[0]?.({});
+    panel.setCharacters(
+      makeCharacters([
+        {
+          targetCharacterId: 'char-rowan',
+          targetName: 'Captain Rowan',
+          kind: 'explicit',
+          label: 'rival of',
+          source: 'user',
+          count: 1,
+          evidenceOffset: 30,
+          passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+        },
+      ]),
+    );
+    expect(panel.getActiveTab()).toBe('list');
+    expect(dom.getActiveElement()).toBe(panel.heading as unknown as StubElement);
+  });
 });
