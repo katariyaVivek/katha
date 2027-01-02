@@ -1412,7 +1412,7 @@ export async function validateEpubArchive(
   const limits: ZipArchiveLimits = { ...EPUB_ARCHIVE_LIMITS, ...overrides };
   const violations: ZipViolation[] = [];
   const compressedBytes = bytes.byteLength;
-  const YIELD_SLICE_MS = 8;
+  const YIELD_SLICE_MS = 5;
   let lastYieldAt =
     typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
   const maybeYield = async (): Promise<void> => {
