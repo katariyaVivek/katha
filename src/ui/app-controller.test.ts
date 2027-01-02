@@ -8133,7 +8133,7 @@ describe('initKathaApp search coordination', () => {
     }
   });
 
-  it('defers analysis warmup until after first-page render and announces post-save status with visual: false', async () => {
+  it('warms up analysis during file open and announces opening and post-save status visibly', async () => {
     setupControllerDom();
     statusOptionCalls = [];
 
@@ -8198,8 +8198,8 @@ describe('initKathaApp search coordination', () => {
       capturedLibraryHandlers!.onFileSelected(fakeFile);
       await flushMicrotasks();
 
-      // While renderer.open is still in flight, analysis worker warmup must NOT have started.
-      expect(workerConstructed).not.toHaveBeenCalled();
+      // Analysis worker warmup starts during book open so worker/module fetches complete before reading interactions.
+      expect(workerConstructed).toHaveBeenCalledTimes(1);
 
       deferredOpen.resolve(createFakeSession('Harbor Light'));
       await vi.waitFor(() => {
@@ -8208,10 +8208,6 @@ describe('initKathaApp search coordination', () => {
         );
         expect(openingCall).toBeDefined();
         expect(openingCall?.options).toBeUndefined();
-      });
-
-      await vi.waitFor(() => {
-        expect(workerConstructed).toHaveBeenCalledTimes(1);
       });
 
       await vi.waitFor(() => {
