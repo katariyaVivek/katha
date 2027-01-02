@@ -3,7 +3,7 @@ import sampleFixtureData from '../test/fixtures/ai/sample-scene-illustrations.js
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility, runAxeScan, runThemeMatrixAxeSweep } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
-import { clickIllustrateScene, closeReadingSettings, openMoreMenu, openReadingSettings } from './toolbar-helpers';
+import { clickIllustrateScene, closeReadingSettings, openMoreMenu, openReadingSettings, toggleWhosWho } from './toolbar-helpers';
 
 const CHAPTER_2_SPOILER = 'SPOILER_SECRET_VOLCANO_ERUPTION';
 const RECORDED_PNG_BASE64 = sampleFixtureData.defaultFixture.imageBase64;
@@ -1871,6 +1871,66 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       forcedColors: 'none',
       reducedMotion: 'no-preference',
     });
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('opening a saved illustration from Who\'s who on mobile closes the bottom sheet so #illustration-dialog is visible, non-inert, focused, and closes cleanly on Escape', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await routeOpenAiSuccess(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openSampleBook(page);
+    await enableIllustrationsInSettings(page);
+
+    const dialog = page.locator('#illustration-dialog');
+    const bottomSheet = page.locator('#reader-bottom-sheet');
+
+    // Generate and save an illustration
+    await clickIllustrateScene(page);
+    await expect(dialog).toBeVisible();
+    const editedAlt = 'Mobile lantern glow over the harbor pier with Captain Rowan and Clara Vance.';
+    await page.locator('#illustration-alt-input').fill(editedAlt);
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toBeHidden();
+
+    // Open Who's who inside the mobile bottom sheet and navigate to the Map tab
+    await toggleWhosWho(page);
+    await expect(bottomSheet).toBeVisible();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await page.getByRole('tab', { name: 'Map' }).click();
+    await expect(page.locator('#whos-who-illustrations-list')).toBeVisible();
+
+    // Activate the saved illustration from inside the bottom sheet
+    await page.locator('#whos-who-illustrations-list .whos-who-illustrations-view-button').first().click();
+
+    // Bottom sheet must close and #illustration-dialog must be visible, non-inert, and receive focus
+    await expect(bottomSheet).toBeHidden();
+    await expect(dialog).toBeVisible();
+    const dialogState = await page.evaluate(() => {
+      const el = document.getElementById('illustration-dialog');
+      const active = document.activeElement;
+      return {
+        inert: el ? el.inert || el.hasAttribute('inert') : null,
+        focusInsideDialog: Boolean(el && active && (active === el || el.contains(active))),
+        activeId: active?.id ?? '',
+      };
+    });
+    expect(dialogState.inert).toBe(false);
+    expect(dialogState.focusInsideDialog).toBe(true);
+    await expect(page.locator('#illustration-alt-input')).toHaveValue(editedAlt);
+
+    // Pressing Escape closes #illustration-dialog cleanly and restores focus to #whos-who-toggle (not BODY)
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(bottomSheet).toBeHidden();
+    const afterEscape = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName ?? '',
+      id: document.activeElement?.id ?? '',
+    }));
+    expect(afterEscape.tag).not.toBe('BODY');
+    expect(afterEscape.id).toBe('whos-who-toggle');
 
     offlineGuard.assertNoBlockedRequests();
   });

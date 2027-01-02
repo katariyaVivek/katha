@@ -1871,4 +1871,235 @@ p { color: #666666; }`;
       }
     }
   });
+
+  test('applies prefers-contrast: more high-contrast tokens inside reflowable and fixed-layout EPUB iframes for explicit light, sepia, dark, and high-contrast themes', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      contrast: 'more',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'amber-compass-iframe-contrast.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableThemeEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
+      const chapterFrame = await waitForChapterFrameWithText(
+        page,
+        'Warm lantern light spilled across the cobblestones',
+      );
+
+      await openReadingSettings(page);
+      const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+      await expect(settingsPanel).toBeVisible();
+      const themeSelect = settingsPanel.locator('#typography-theme');
+
+      const readIframeTokens = async () =>
+        chapterFrame.evaluate(() => {
+          const rootStyle = getComputedStyle(document.documentElement);
+          const bodyStyle = getComputedStyle(document.body);
+          const proseStyle = getComputedStyle(document.getElementById('prose-lead')!);
+          const linkStyle = getComputedStyle(document.getElementById('ch1-link')!);
+          return {
+            bodyBg: bodyStyle.backgroundColor,
+            bodyFg: bodyStyle.color,
+            proseFg: proseStyle.color,
+            linkFg: linkStyle.color,
+            colorScheme: rootStyle.colorScheme,
+            scrollbarColor: rootStyle.scrollbarColor,
+          };
+        });
+
+      const highContrastExpectations = [
+        {
+          theme: 'sepia' as const,
+          bodyBg: 'rgb(255, 255, 255)',
+          bodyFg: 'rgb(0, 0, 0)',
+          proseFg: 'rgb(0, 0, 0)',
+          linkFg: 'rgb(0, 0, 238)',
+          colorScheme: 'light',
+          scrollbarColor: 'rgb(0, 0, 0) rgb(255, 255, 255)',
+        },
+        {
+          theme: 'light' as const,
+          bodyBg: 'rgb(255, 255, 255)',
+          bodyFg: 'rgb(0, 0, 0)',
+          proseFg: 'rgb(0, 0, 0)',
+          linkFg: 'rgb(0, 0, 238)',
+          colorScheme: 'light',
+          scrollbarColor: 'rgb(0, 0, 0) rgb(255, 255, 255)',
+        },
+        {
+          theme: 'dark' as const,
+          bodyBg: 'rgb(0, 0, 0)',
+          bodyFg: 'rgb(255, 255, 255)',
+          proseFg: 'rgb(255, 255, 255)',
+          linkFg: 'rgb(156, 194, 255)',
+          colorScheme: 'dark',
+          scrollbarColor: 'rgb(255, 255, 255) rgb(0, 0, 0)',
+        },
+        {
+          theme: 'high-contrast' as const,
+          bodyBg: 'rgb(0, 0, 0)',
+          bodyFg: 'rgb(255, 255, 255)',
+          proseFg: 'rgb(255, 255, 255)',
+          linkFg: 'rgb(156, 194, 255)',
+          colorScheme: 'dark',
+          scrollbarColor: 'rgb(255, 255, 255) rgb(0, 0, 0)',
+        },
+      ];
+
+      for (const expected of highContrastExpectations) {
+        await themeSelect.selectOption(expected.theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', expected.theme);
+
+        await expect
+          .poll(readIframeTokens, {
+            message: `Expected prefers-contrast: more iframe tokens for explicit theme=${expected.theme}`,
+          })
+          .toEqual({
+            bodyBg: expected.bodyBg,
+            bodyFg: expected.bodyFg,
+            proseFg: expected.proseFg,
+            linkFg: expected.linkFg,
+            colorScheme: expected.colorScheme,
+            scrollbarColor: expected.scrollbarColor,
+          });
+
+        if (expected.theme !== 'high-contrast') {
+          await runAxeScan(page, testInfo, `prefers-contrast: more iframe explicit theme=${expected.theme}`);
+        }
+      }
+
+      // Under OS dark color scheme + prefers-contrast: more, explicit light and sepia remain black-on-white
+      await page.emulateMedia({
+        colorScheme: 'dark',
+        contrast: 'more',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+      await themeSelect.selectOption('sepia');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'sepia');
+      await expect.poll(readIframeTokens).toMatchObject({
+        bodyBg: 'rgb(255, 255, 255)',
+        bodyFg: 'rgb(0, 0, 0)',
+        linkFg: 'rgb(0, 0, 238)',
+      });
+
+      await themeSelect.selectOption('dark');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await expect.poll(readIframeTokens).toMatchObject({
+        bodyBg: 'rgb(0, 0, 0)',
+        bodyFg: 'rgb(255, 255, 255)',
+        linkFg: 'rgb(156, 194, 255)',
+      });
+
+      // forced-colors: active still takes precedence over prefers-contrast: more
+      await page.emulateMedia({
+        colorScheme: 'light',
+        contrast: 'more',
+        forcedColors: 'active',
+        reducedMotion: 'no-preference',
+      });
+      await themeSelect.selectOption('dark');
+      await expect
+        .poll(() =>
+          chapterFrame.evaluate(() => ({
+            scrollbarColor: getComputedStyle(document.documentElement).scrollbarColor,
+            colorScheme: getComputedStyle(document.documentElement).colorScheme,
+          })),
+        )
+        .toEqual({
+          scrollbarColor: 'auto',
+          colorScheme: 'light dark',
+        });
+
+      // Restoring prefers-contrast: no-preference restores standard theme colors inside the iframe
+      await page.emulateMedia({
+        colorScheme: 'light',
+        contrast: 'no-preference',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+      const standardExpectations = [
+        { theme: 'light' as const, bodyBg: 'rgb(249, 246, 240)', bodyFg: 'rgb(44, 40, 36)' },
+        { theme: 'sepia' as const, bodyBg: 'rgb(244, 236, 216)', bodyFg: 'rgb(44, 33, 21)' },
+        { theme: 'dark' as const, bodyBg: 'rgb(27, 25, 23)', bodyFg: 'rgb(230, 224, 214)' },
+        { theme: 'high-contrast' as const, bodyBg: 'rgb(0, 0, 0)', bodyFg: 'rgb(255, 255, 255)' },
+      ];
+      for (const expected of standardExpectations) {
+        await themeSelect.selectOption(expected.theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', expected.theme);
+        await expect.poll(readIframeTokens).toMatchObject({
+          bodyBg: expected.bodyBg,
+          bodyFg: expected.bodyFg,
+        });
+      }
+
+      // Fixed-layout EPUB also honors prefers-contrast: more for link contrast and focus outlines
+      const fixedWithLinkEpub = buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        {
+          name: 'META-INF/container.xml',
+          data: `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+        {
+          name: 'OEBPS/content.opf',
+          data: `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:99999999-2222-4222-8333-cccccccccccc</dc:identifier><dc:title>Fixed Contrast Plate</dc:title><dc:creator>Clara North</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta><meta property="rendition:layout">pre-paginated</meta></metadata><manifest><item id="p1" href="page1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p1"/></spine></package>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+        {
+          name: 'OEBPS/page1.xhtml',
+          data: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Plate 1</title><meta name="viewport" content="width=600, height=800"/></head><body><h1>Plate 1</h1><p id="plate-text">Fixed plate text.</p><p><a id="plate-link" href="#plate-text">Plate link</a></p></body></html>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+      ]);
+
+      await page.locator('#back-to-library').click();
+      await page.emulateMedia({
+        colorScheme: 'light',
+        contrast: 'more',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'fixed-contrast-plate.epub',
+        mimeType: 'application/epub+zip',
+        buffer: fixedWithLinkEpub,
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'Fixed Contrast Plate' })).toBeVisible();
+      const fixedFrame = await waitForChapterFrameWithText(page, 'Fixed plate text.');
+
+      await expect
+        .poll(() =>
+          fixedFrame.evaluate(() => ({
+            htmlColor: getComputedStyle(document.documentElement).color,
+            htmlBg: getComputedStyle(document.documentElement).backgroundColor,
+            linkColor: getComputedStyle(document.getElementById('plate-link')!).color,
+          })),
+        )
+        .toEqual({
+          htmlColor: 'rgb(0, 0, 0)',
+          htmlBg: 'rgb(255, 255, 255)',
+          linkColor: 'rgb(0, 0, 238)',
+        });
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
