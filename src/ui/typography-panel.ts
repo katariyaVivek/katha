@@ -590,7 +590,7 @@ export function createTypographyPanel(
   aiLocalPortInput.max = String(MAX_LOCAL_AI_PORT);
   aiLocalPortInput.step = '1';
   aiLocalPortInput.value = String(DEFAULT_LOCAL_AI_PORT);
-  aiLocalPortInput.setAttribute('aria-describedby', 'ai-local-help ai-local-port-error');
+  aiLocalPortInput.setAttribute('aria-describedby', 'ai-local-port-error ai-local-help');
 
   const aiLocalPortError = document.createElement('p');
   aiLocalPortError.id = 'ai-local-port-error';
@@ -663,7 +663,7 @@ export function createTypographyPanel(
   aiCustomUrlInput.setAttribute('spellcheck', 'false');
   aiCustomUrlInput.setAttribute('autocapitalize', 'off');
   aiCustomUrlInput.setAttribute('placeholder', 'https://api.example.com/v1');
-  aiCustomUrlInput.setAttribute('aria-describedby', 'ai-custom-origin-preview ai-custom-url-error');
+  aiCustomUrlInput.setAttribute('aria-describedby', 'ai-custom-url-error ai-custom-origin-preview');
 
   const aiCustomOriginPreview = document.createElement('p');
   aiCustomOriginPreview.id = 'ai-custom-origin-preview';
@@ -741,6 +741,7 @@ export function createTypographyPanel(
       aiCustomUrlError.textContent = validated.message;
       aiCustomUrlError.hidden = false;
       aiCustomUrlInput.setAttribute('aria-invalid', 'true');
+      aiCustomUrlInput.setAttribute('aria-errormessage', 'ai-custom-url-error');
     }
   };
 
@@ -765,6 +766,7 @@ export function createTypographyPanel(
       aiCustomUrlError.textContent = validated.message;
       aiCustomUrlError.hidden = false;
       aiCustomUrlInput.setAttribute('aria-invalid', 'true');
+      aiCustomUrlInput.setAttribute('aria-errormessage', 'ai-custom-url-error');
       aiCustomUrlInput.focus();
       return;
     }
@@ -968,6 +970,7 @@ export function createTypographyPanel(
       aiLocalPortError.textContent = `Enter a port number between ${MIN_LOCAL_AI_PORT} and ${MAX_LOCAL_AI_PORT}.`;
       aiLocalPortError.hidden = false;
       aiLocalPortInput.setAttribute('aria-invalid', 'true');
+      aiLocalPortInput.setAttribute('aria-errormessage', 'ai-local-port-error');
       return;
     }
     clearAiLocalPortError();
@@ -1066,7 +1069,7 @@ export function createTypographyPanel(
   aiKeyInput.setAttribute('spellcheck', 'false');
   aiKeyInput.setAttribute('autocapitalize', 'off');
   aiKeyInput.setAttribute('placeholder', 'sk-ant-...');
-  aiKeyInput.setAttribute('aria-describedby', 'ai-disclosure-summary ai-key-error');
+  aiKeyInput.setAttribute('aria-describedby', 'ai-key-error');
 
   const aiKeyError = document.createElement('p');
   aiKeyError.id = 'ai-key-error';
@@ -1513,7 +1516,7 @@ export function createTypographyPanel(
   illustrationsKeyInput.setAttribute('spellcheck', 'false');
   illustrationsKeyInput.setAttribute('autocapitalize', 'off');
   illustrationsKeyInput.setAttribute('placeholder', getImageProviderOption(DEFAULT_IMAGE_PROVIDER).keyPlaceholder);
-  illustrationsKeyInput.setAttribute('aria-describedby', 'ai-illustrations-disclosure ai-illustrations-key-error');
+  illustrationsKeyInput.setAttribute('aria-describedby', 'ai-illustrations-key-error');
 
   const illustrationsKeyError = document.createElement('p');
   illustrationsKeyError.id = 'ai-illustrations-key-error';
@@ -1566,24 +1569,28 @@ export function createTypographyPanel(
     aiKeyError.textContent = '';
     aiKeyError.hidden = true;
     aiKeyInput.removeAttribute('aria-invalid');
+    aiKeyInput.removeAttribute('aria-errormessage');
   };
 
   const clearAiLocalPortError = (): void => {
     aiLocalPortError.textContent = '';
     aiLocalPortError.hidden = true;
     aiLocalPortInput.removeAttribute('aria-invalid');
+    aiLocalPortInput.removeAttribute('aria-errormessage');
   };
 
   const clearAiCustomUrlError = (): void => {
     aiCustomUrlError.textContent = '';
     aiCustomUrlError.hidden = true;
     aiCustomUrlInput.removeAttribute('aria-invalid');
+    aiCustomUrlInput.removeAttribute('aria-errormessage');
   };
 
   const clearIllustrationsKeyError = (): void => {
     illustrationsKeyError.textContent = '';
     illustrationsKeyError.hidden = true;
     illustrationsKeyInput.removeAttribute('aria-invalid');
+    illustrationsKeyInput.removeAttribute('aria-errormessage');
   };
 
   const syncTabs = (focusTab = false): void => {
@@ -1964,6 +1971,7 @@ export function createTypographyPanel(
       illustrationsKeyError.textContent = 'Enter an image provider API key before saving.';
       illustrationsKeyError.hidden = false;
       illustrationsKeyInput.setAttribute('aria-invalid', 'true');
+      illustrationsKeyInput.setAttribute('aria-errormessage', 'ai-illustrations-key-error');
       illustrationsKeyInput.focus();
       return;
     }
@@ -1971,6 +1979,7 @@ export function createTypographyPanel(
       illustrationsKeyError.textContent = `API key must be ${AI_SETTINGS_LIMITS.maxApiKeyLength} characters or fewer.`;
       illustrationsKeyError.hidden = false;
       illustrationsKeyInput.setAttribute('aria-invalid', 'true');
+      illustrationsKeyInput.setAttribute('aria-errormessage', 'ai-illustrations-key-error');
       illustrationsKeyInput.focus();
       return;
     }
@@ -2028,14 +2037,18 @@ export function createTypographyPanel(
     }
   });
 
+  const indefiniteArticleFor = (noun: string): 'a' | 'an' =>
+    /^[aeiou]/i.test(noun.trim()) ? 'an' : 'a';
+
   aiKeyForm.addEventListener('submit', (event) => {
     event.preventDefault();
     const trimmed = aiKeyInput.value.trim();
     if (trimmed.length === 0) {
       const providerName = getTextAiProviderDisplayName(aiState.provider);
-      aiKeyError.textContent = `Enter a ${providerName} API key before saving.`;
+      aiKeyError.textContent = `Enter ${indefiniteArticleFor(providerName)} ${providerName} API key before saving.`;
       aiKeyError.hidden = false;
       aiKeyInput.setAttribute('aria-invalid', 'true');
+      aiKeyInput.setAttribute('aria-errormessage', 'ai-key-error');
       aiKeyInput.focus();
       return;
     }
@@ -2043,6 +2056,7 @@ export function createTypographyPanel(
       aiKeyError.textContent = `API key must be ${AI_SETTINGS_LIMITS.maxApiKeyLength} characters or fewer.`;
       aiKeyError.hidden = false;
       aiKeyInput.setAttribute('aria-invalid', 'true');
+      aiKeyInput.setAttribute('aria-errormessage', 'ai-key-error');
       aiKeyInput.focus();
       return;
     }
