@@ -130,11 +130,29 @@ export function markJustifiedElements(doc: Document): void {
     return;
   }
   try {
+    // Pass 1: collect all computed styles before any DOM attribute mutations to avoid read-write thrashing.
     const htmlWritingMode = doc.documentElement ? view.getComputedStyle(doc.documentElement).writingMode : '';
     const bodyWritingMode = doc.body ? view.getComputedStyle(doc.body).writingMode : '';
     const isBodyHorizontal =
       isHorizontalWritingMode(htmlWritingMode) && isHorizontalWritingMode(bodyWritingMode);
 
+    const elements = doc.querySelectorAll(JUSTIFIED_CHECK_SELECTOR);
+    const measurements: Array<{ el: Element; isHorizontal: boolean; isJustified: boolean }> = [];
+    for (let i = 0; i < elements.length; i += 1) {
+      const el = elements[i];
+      if (!el) continue;
+      const style = view.getComputedStyle(el);
+      const isHorizontal =
+        isHorizontalWritingMode(style.writingMode) && (el !== doc.body || isBodyHorizontal);
+      const align = style.textAlign;
+      measurements.push({
+        el,
+        isHorizontal,
+        isJustified: isHorizontal && (align === 'justify' || align === 'justify-all'),
+      });
+    }
+
+    // Pass 2: apply data-katha-* attributes after all computed-style reads have completed.
     if (doc.body) {
       if (isBodyHorizontal) {
         doc.body.setAttribute('data-katha-horizontal-tb', 'true');
@@ -145,21 +163,15 @@ export function markJustifiedElements(doc: Document): void {
       }
     }
 
-    const elements = doc.querySelectorAll(JUSTIFIED_CHECK_SELECTOR);
-    for (let i = 0; i < elements.length; i += 1) {
-      const el = elements[i];
-      if (!el) continue;
-      const style = view.getComputedStyle(el);
-      const isElementHorizontal =
-        isHorizontalWritingMode(style.writingMode) && (el !== doc.body || isBodyHorizontal);
-      if (!isElementHorizontal) {
+    for (let i = 0; i < measurements.length; i += 1) {
+      const { el, isHorizontal, isJustified } = measurements[i]!;
+      if (!isHorizontal) {
         el.setAttribute('data-katha-non-horizontal', 'true');
         el.removeAttribute('data-katha-was-justified');
         continue;
       }
       el.removeAttribute('data-katha-non-horizontal');
-      const align = style.textAlign;
-      if (align === 'justify' || align === 'justify-all') {
+      if (isJustified) {
         el.setAttribute('data-katha-was-justified', 'true');
       }
     }

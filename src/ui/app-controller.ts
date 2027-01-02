@@ -387,6 +387,35 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const scheduleAnalysisWarmup = (requestToken: number): void => {
+    const run = (): void => {
+      if (requestToken !== openRequestToken || activeSession === null) {
+        return;
+      }
+      analysisRunner.warmup?.();
+      void loadWhosWhoAnalysis().catch(() => undefined);
+    };
+    const scheduleIdle = (): void => {
+      if (requestToken !== openRequestToken || activeSession === null) {
+        return;
+      }
+      if (typeof requestIdleCallback === 'function') {
+        requestIdleCallback(() => {
+          run();
+        });
+      } else {
+        setTimeout(run, 0);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        scheduleIdle();
+      });
+    } else {
+      scheduleIdle();
+    }
+  };
+
   const announceStatus = (message: string, options?: StatusAnnouncementOptions): void => {
     pendingUndo = null;
     lastStatusMessage = message;
@@ -3897,8 +3926,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (requestToken !== openRequestToken) {
         return;
       }
-      analysisRunner.warmup?.();
-      void loadWhosWhoAnalysis().catch(() => undefined);
       const session = await renderer.open(record.data, {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
@@ -3917,6 +3944,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       currentIllustrations = illustrations;
       showReaderView(session);
       markFirstPageRendered(requestToken);
+      scheduleAnalysisWarmup(requestToken);
       void store.touchBook(id).catch(() => {});
       void positionStore.savePosition(id, session.currentPosition());
       renderBookmarksList(session.currentPosition());
@@ -4079,8 +4107,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
-      analysisRunner.warmup?.();
-      void loadWhosWhoAnalysis().catch(() => undefined);
       const session = await renderer.open(buffer, {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
@@ -4107,6 +4133,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       currentIllustrations = [];
       showReaderView(session);
       markFirstPageRendered(requestToken);
+      scheduleAnalysisWarmup(requestToken);
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
       syncSavedIllustrations(session.currentPosition(), { force: true });
@@ -4164,7 +4191,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
         if (storageWarning) {
           announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
         } else {
-          announceStatus(`Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`);
+          announceStatus(
+            `Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`,
+            { visual: false },
+          );
         }
       })();
 
