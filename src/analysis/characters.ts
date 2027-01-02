@@ -3174,9 +3174,20 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           null,
           null,
         );
+        const hasMarriedFemaleSameSurname = clusters.some(
+          (c) =>
+            c.titles.has('mrs') &&
+            (c.surnames.has(mention.surname!) || c.singleWords.has(mention.surname!)),
+        );
         const surnamePartialMatches = clusters.filter(
           (c) =>
             isClusterCompatibleWithMention(c, mention) &&
+            !(
+              mentionGenderForFull === 'male' &&
+              hasMarriedFemaleSameSurname &&
+              c.givens.size === 0 &&
+              c.titles.has('mr')
+            ) &&
             (c.surnames.has(mention.surname!) ||
               (c.singleWords.has(mention.surname!) &&
                 c.givens.size === 0 &&

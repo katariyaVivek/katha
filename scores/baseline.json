@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.699362,
+    "value": 0.703509,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.694578,
+    "value": 0.699104,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -48,11 +48,11 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.398481,
+    "value": 0.398584,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.381964,
+    "value": 0.3821,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
@@ -60,11 +60,11 @@
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.506654,
+    "value": 0.506737,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.494685,
+    "value": 0.494799,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.513244,
+    "value": 0.517334,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.522335,
+    "value": 0.526802,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -116,7 +116,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
-    "value": 0.641596,
+    "value": 0.700691,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
