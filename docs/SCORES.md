@@ -82,9 +82,9 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 70.4% (`0.704452`) | 69.5% (`0.69544`) | 39.9% (`0.39899`) | 50.7% (`0.507065`) | 52.0% (`0.520027`) |
-| Dev | 25 | 70.0% (`0.700132`) | 70.2% (`0.701789`) | 38.3% (`0.382589`) | 49.5% (`0.495209`) | 53.0% (`0.52976`) |
-| Held-out | 3 | 75.2% (`0.751771`) | 66.7% (`0.666667`) | 52.1% (`0.521368`) | 58.5% (`0.585132`) | 42.1% (`0.421053`) |
+| **Overall** | 28 | 70.5% (`0.70464`) | 69.5% (`0.69544`) | 40.0% (`0.400303`) | 50.8% (`0.508124`) | 52.5% (`0.525126`) |
+| Dev | 25 | 70.0% (`0.700338`) | 70.2% (`0.701789`) | 38.4% (`0.383515`) | 49.6% (`0.495984`) | 53.4% (`0.534148`) |
+| Held-out | 3 | 75.2% (`0.751771`) | 66.7% (`0.666667`) | 52.6% (`0.525641`) | 58.8% (`0.587814`) | 43.3% (`0.432638`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
@@ -99,16 +99,16 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | `Emma` | dev | 69.4% | `0.694288` |
 | Hard Times (`HardTimes`) | dev | 80.1% | `0.800743` |
 | Howards End (`HowardsEnd`) | dev | 71.1% | `0.710668` |
-| Mansfield Park (`MansfieldPark`) | dev | 66.6% | `0.665514` |
+| Mansfield Park (`MansfieldPark`) | dev | 66.9% | `0.668971` |
 | Night And Day (`NightAndDay`) | dev | 84.8% | `0.848398` |
 | Northanger Abbey (`NorthangerAbbey`) | dev | 70.0% | `0.699525` |
 | Oliver Twist (`OliverTwist`) | dev | 76.8% | `0.767513` |
 | `Persuasion` | dev | 70.9% | `0.709016` |
 | Pride And Prejudice (`PrideAndPrejudice`) | held-out | 69.1% | `0.690551` |
 | Sense And Sensibility (`SenseAndSensibility`) | dev | 69.0% | `0.690323` |
-| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 57.6% | `0.576454` |
+| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 57.8% | `0.577889` |
 | The Awakening (`TheAwakening`) | dev | 77.6% | `0.775685` |
-| The Gambler (`TheGambler`) | dev | 57.4% | `0.573664` |
+| The Gambler (`TheGambler`) | dev | 57.5% | `0.574967` |
 | The Invisible Man (`TheInvisibleMan`) | dev | 65.2% | `0.651549` |
 | The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 79.5% | `0.794743` |
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 61.2% | `0.612037` |
