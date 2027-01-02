@@ -195,9 +195,15 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
       expect(css).toContain(`background-color: ${bg} !important;`);
       expect(css).toContain(`color: ${fg} !important;`);
       expect(css).not.toContain('@media (prefers-color-scheme: dark)');
-      expect(css).not.toContain('@media (prefers-contrast: more)');
       const themeIndex = css.indexOf(`background-color: ${bg} !important;`);
       const forcedColorsIndex = css.indexOf('@media (forced-colors: active)');
+      if (theme === 'high-contrast') {
+        expect(css).not.toContain('@media (prefers-contrast: more)');
+      } else {
+        const prefersContrastIndex = css.indexOf('@media (prefers-contrast: more) {');
+        expect(prefersContrastIndex).toBeGreaterThan(themeIndex);
+        expect(forcedColorsIndex).toBeGreaterThan(prefersContrastIndex);
+      }
       expect(forcedColorsIndex).toBeGreaterThan(themeIndex);
       expect(css).toContain('color: CanvasText !important;');
       expect(css).toContain('background-color: Canvas !important;');
@@ -797,5 +803,107 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     expect(defaultCss.slice(contrastDarkIdx, forcedIdx)).toContain('scrollbar-color: #ffffff #000000;');
     expect(defaultCss.slice(forcedIdx)).toContain('scrollbar-color: auto;');
     expect(defaultCss.slice(forcedIdx)).toContain('color-scheme: light dark;');
+  });
+
+  it('emits prefers-contrast: more overrides for explicit light, sepia, and dark themes before forced-colors while keeping high-contrast unchanged', () => {
+    const cases = [
+      {
+        theme: 'light' as const,
+        fg: '#000000',
+        bg: '#ffffff',
+        scrollbar: '#000000 #ffffff',
+        link: '#0000ee',
+        visited: '#551a8b',
+        characterUnderline: '#000000',
+        characterHover: '#0000ee',
+        highlightOutline: '#000000',
+      },
+      {
+        theme: 'sepia' as const,
+        fg: '#000000',
+        bg: '#ffffff',
+        scrollbar: '#000000 #ffffff',
+        link: '#0000ee',
+        visited: '#551a8b',
+        characterUnderline: '#000000',
+        characterHover: '#0000ee',
+        highlightOutline: '#000000',
+      },
+      {
+        theme: 'dark' as const,
+        fg: '#ffffff',
+        bg: '#000000',
+        scrollbar: '#ffffff #000000',
+        link: '#9cc2ff',
+        visited: '#d0b3ff',
+        characterUnderline: '#ffea00',
+        characterHover: '#ffea00',
+        highlightOutline: '#ffffff',
+      },
+    ];
+
+    for (const c of cases) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, c.theme);
+      const contrastIdx = css.indexOf('@media (prefers-contrast: more) {');
+      const forcedIdx = css.indexOf('@media (forced-colors: active)');
+      expect(contrastIdx).toBeGreaterThan(-1);
+      expect(forcedIdx).toBeGreaterThan(contrastIdx);
+
+      const contrastSection = css.slice(contrastIdx, forcedIdx);
+      expect(contrastSection).toContain(`scrollbar-color: ${c.scrollbar};`);
+      expect(contrastSection).toContain(`color: ${c.fg} !important;`);
+      expect(contrastSection).toContain(`background-color: ${c.bg} !important;`);
+      expect(contrastSection).toContain(`color: ${c.link} !important;`);
+      expect(contrastSection).toContain(`color: ${c.visited} !important;`);
+      expect(contrastSection).toContain(`text-decoration-color: ${c.characterUnderline} !important;`);
+      expect(contrastSection).toContain(`color: ${c.characterHover} !important;`);
+      expect(contrastSection).toContain(`background-color: #ffea00 !important;`);
+      expect(contrastSection).toContain(`outline: 2px solid ${c.highlightOutline} !important;`);
+
+      // Suppresses highlights in explicit prefers-contrast: more when readAloudHighlightStyle is none
+      const noneCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, c.theme, 'none');
+      const noneContrastIdx = noneCss.indexOf('@media (prefers-contrast: more) {');
+      const noneForcedIdx = noneCss.indexOf('@media (forced-colors: active)');
+      const noneContrastSection = noneCss.slice(noneContrastIdx, noneForcedIdx);
+      expect(noneContrastSection).not.toContain('background-color: #ffea00 !important;');
+      expect(noneContrastSection).toContain('background-color: transparent !important;');
+    }
+
+    const hcCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, 'high-contrast');
+    expect(hcCss).not.toContain('@media (prefers-contrast: more)');
+  });
+
+  it('emits prefers-contrast: more focus, link, character-name, and highlight rules in buildFixedLayoutContentStyles before forced-colors', () => {
+    const css = buildFixedLayoutContentStyles('default');
+    const contrastIdx = css.indexOf('@media (prefers-contrast: more) {');
+    const forcedIdx = css.indexOf('@media (forced-colors: active)');
+    expect(contrastIdx).toBeGreaterThan(-1);
+    expect(forcedIdx).toBeGreaterThan(contrastIdx);
+
+    const contrastSection = css.slice(contrastIdx, forcedIdx);
+    const forcedSection = css.slice(forcedIdx);
+
+    expect(contrastSection).toContain('color: #000000;');
+    expect(contrastSection).toContain('background-color: #ffffff;');
+    expect(contrastSection).toContain('color: #0000ee !important;');
+    expect(contrastSection).toContain('color: #551a8b !important;');
+    expect(contrastSection).toContain('outline: 2px solid #000000 !important;');
+    expect(contrastSection).toContain('box-shadow: 0 0 0 2px #ffffff !important;');
+    expect(contrastSection).toContain('background-color: #ffea00 !important;');
+
+    // forced-colors takes precedence over prefers-contrast: more
+    expect(forcedSection).toContain('color: LinkText;');
+    expect(forcedSection).toContain('color: VisitedText;');
+    expect(forcedSection).toContain('outline: 2px solid Highlight;');
+    expect(forcedSection).toContain('box-shadow: none;');
+
+    // none suppresses highlights in fixed-layout prefers-contrast: more
+    const noneCss = buildFixedLayoutContentStyles('none');
+    const noneContrastSection = noneCss.slice(
+      noneCss.indexOf('@media (prefers-contrast: more) {'),
+      noneCss.indexOf('@media (forced-colors: active)'),
+    );
+    expect(noneContrastSection).not.toContain('#ffea00');
+    expect(noneContrastSection).toContain('background-color: transparent !important;');
   });
 });

@@ -552,6 +552,26 @@ const HIGHLIGHT_STYLE_OVERRIDES: Readonly<
   },
 };
 
+const PREFERS_CONTRAST_LIGHT_HIGHLIGHT: HighlightPaletteOverride = {
+  highlightBg: '#ffea00',
+  highlightColor: '#000000',
+  highlightOutline: '#000000',
+  highlightUnderline: '#000000',
+  wordHighlightBg: '#ffffff',
+  wordHighlightColor: '#000000',
+  wordHighlightOutline: '#000000',
+};
+
+const PREFERS_CONTRAST_DARK_HIGHLIGHT: HighlightPaletteOverride = {
+  highlightBg: '#ffea00',
+  highlightColor: '#000000',
+  highlightOutline: '#ffffff',
+  highlightUnderline: '#000000',
+  wordHighlightBg: '#ffffff',
+  wordHighlightColor: '#000000',
+  wordHighlightOutline: '#000000',
+};
+
 function buildDisabledReadAloudHighlightRules(): string {
   return `${READ_ALOUD_HIGHLIGHT_SELECTOR},
 ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
@@ -690,32 +710,13 @@ ${buildCharacterNameHighlightFocusRule(
     wordHighlightColor: '#000000',
     wordHighlightOutline: '#ffffff',
   };
-  const prefersContrastLightHighlight: HighlightPaletteOverride = {
-    highlightBg: '#ffea00',
-    highlightColor: '#000000',
-    highlightOutline: '#000000',
-    highlightUnderline: '#000000',
-    wordHighlightBg: '#ffffff',
-    wordHighlightColor: '#000000',
-    wordHighlightOutline: '#000000',
-  };
-  const prefersContrastDarkHighlight: HighlightPaletteOverride = {
-    highlightBg: '#ffea00',
-    highlightColor: '#000000',
-    highlightOutline: '#ffffff',
-    highlightUnderline: '#000000',
-    wordHighlightBg: '#ffffff',
-    wordHighlightColor: '#000000',
-    wordHighlightOutline: '#000000',
-  };
-
   const prefersContrastLightHighlightRules = indentCssBlock(
-    resolveHighlightRules(false, prefersContrastLightHighlight, true),
+    resolveHighlightRules(false, PREFERS_CONTRAST_LIGHT_HIGHLIGHT, true),
     '  ',
   );
 
   const prefersContrastDarkHighlightRules = indentCssBlock(
-    resolveHighlightRules(true, prefersContrastDarkHighlight, true),
+    resolveHighlightRules(true, PREFERS_CONTRAST_DARK_HIGHLIGHT, true),
     '  ',
   );
 
@@ -723,6 +724,54 @@ ${buildCharacterNameHighlightFocusRule(
     readAloudHighlightStyle === 'none'
       ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
       : FORCED_COLORS_READ_ALOUD_RULE;
+
+  const buildPrefersContrastBlock = (mode: 'light' | 'dark', mediaQuery: string): string => {
+    const isDark = mode === 'dark';
+    const fg = isDark ? '#ffffff' : '#000000';
+    const bg = isDark ? '#000000' : '#ffffff';
+    const scrollbar = isDark ? '#ffffff #000000' : '#000000 #ffffff';
+    const link = isDark ? '#9cc2ff' : '#0000ee';
+    const visited = isDark ? '#d0b3ff' : '#551a8b';
+    const characterNameRules = isDark
+      ? buildCharacterNameButtonThemeRules('#ffea00', '#ffea00', '#ffea00', true)
+      : buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#000000', true);
+    const highlightBlock = isDark
+      ? prefersContrastDarkHighlightRules
+      : prefersContrastLightHighlightRules;
+
+    return `@media ${mediaQuery} {
+  :root {
+    color-scheme: ${mode};
+    scrollbar-color: ${scrollbar};
+  }
+  html, body {
+    color: ${fg} !important;
+    background-color: ${bg} !important;
+  }
+  ${THEME_CONTENT_SELECTOR} {
+    color: ${fg} !important;
+    background-color: transparent !important;
+  }
+  a:any-link,
+  a:any-link :is(${THEME_CONTENT_SELECTOR}) {
+    color: ${link} !important;
+    background-color: transparent !important;
+  }
+  a:visited,
+  a:visited :is(${THEME_CONTENT_SELECTOR}) {
+    color: ${visited} !important;
+  }
+${indentCssBlock(characterNameRules, '  ')}
+${highlightBlock}
+}`;
+  };
+
+  const explicitPrefersContrastRule =
+    normalizedTheme === 'light' || normalizedTheme === 'sepia'
+      ? `\n${buildPrefersContrastBlock('light', '(prefers-contrast: more)')}`
+      : normalizedTheme === 'dark'
+        ? `\n${buildPrefersContrastBlock('dark', '(prefers-contrast: more)')}`
+        : '';
 
   const themeRules = palette
     ? `html, body {
@@ -748,7 +797,7 @@ ${buildCharacterNameButtonThemeRules(
   palette.characterNameFocusOutline,
   true,
 )}
-${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
+${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}${explicitPrefersContrastRule}`
     : `${buildCharacterNameButtonThemeRules('rgba(140, 75, 0, 0.65)', '#8c4b00', '#8c4b00', false)}
 ${resolveHighlightRules(false, defaultLightHighlight, false)}
 @media (prefers-color-scheme: dark) {
@@ -768,56 +817,8 @@ ${resolveHighlightRules(false, defaultLightHighlight, false)}
 ${indentCssBlock(buildCharacterNameButtonThemeRules('rgba(251, 191, 36, 0.72)', '#fbbf24', '#fbbf24', false), '  ')}
   ${resolveHighlightRules(true, defaultDarkHighlight, true)}
 }
-@media (prefers-contrast: more) {
-  :root {
-    color-scheme: light;
-    scrollbar-color: #000000 #ffffff;
-  }
-  html, body {
-    color: #000000 !important;
-    background-color: #ffffff !important;
-  }
-  ${THEME_CONTENT_SELECTOR} {
-    color: #000000 !important;
-    background-color: transparent !important;
-  }
-  a:any-link,
-  a:any-link :is(${THEME_CONTENT_SELECTOR}) {
-    color: #0000ee !important;
-    background-color: transparent !important;
-  }
-  a:visited,
-  a:visited :is(${THEME_CONTENT_SELECTOR}) {
-    color: #551a8b !important;
-  }
-${indentCssBlock(buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#000000', true), '  ')}
-${prefersContrastLightHighlightRules}
-}
-@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    scrollbar-color: #ffffff #000000;
-  }
-  html, body {
-    color: #ffffff !important;
-    background-color: #000000 !important;
-  }
-  ${THEME_CONTENT_SELECTOR} {
-    color: #ffffff !important;
-    background-color: transparent !important;
-  }
-  a:any-link,
-  a:any-link :is(${THEME_CONTENT_SELECTOR}) {
-    color: #9cc2ff !important;
-    background-color: transparent !important;
-  }
-  a:visited,
-  a:visited :is(${THEME_CONTENT_SELECTOR}) {
-    color: #d0b3ff !important;
-  }
-${indentCssBlock(buildCharacterNameButtonThemeRules('#ffea00', '#ffea00', '#ffea00', true), '  ')}
-${prefersContrastDarkHighlightRules}
-}`;
+${buildPrefersContrastBlock('light', '(prefers-contrast: more)')}
+${buildPrefersContrastBlock('dark', '(prefers-contrast: more) and (prefers-color-scheme: dark)')}`;
 
   const forcedColorsRules = palette
     ? `@media (forced-colors: active) {
@@ -979,6 +980,38 @@ ${buildReadAloudWordHighlightRule(
 ${buildDefaultMediaOverlayHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
 ${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}`;
 
+  const prefersContrastHighlightRules = indentCssBlock(
+    readAloudHighlightStyle === 'none'
+      ? buildDisabledReadAloudHighlightRules()
+      : (() => {
+          const chosen =
+            readAloudHighlightStyle === 'default'
+              ? PREFERS_CONTRAST_LIGHT_HIGHLIGHT
+              : HIGHLIGHT_STYLE_OVERRIDES[readAloudHighlightStyle].light;
+          const characterNameHighlightFocusRule =
+            chosen.highlightBg === '#ffea00'
+              ? `\n${buildCharacterNameHighlightFocusRule('#000000', '#ffffff')}`
+              : '';
+          return `${buildReadAloudHighlightRule(
+            chosen.highlightBg,
+            chosen.highlightColor,
+            chosen.highlightOutline,
+            chosen.highlightUnderline,
+          )}${characterNameHighlightFocusRule}
+${buildReadAloudWordHighlightRule(
+  chosen.wordHighlightBg,
+  chosen.wordHighlightColor,
+  chosen.wordHighlightOutline,
+)}
+${buildCharacterNameHighlightFocusRule(
+  chosen.wordHighlightColor,
+  undefined,
+  READ_ALOUD_WORD_HIGHLIGHT_SELECTOR,
+)}`;
+        })(),
+    '  ',
+  );
+
   const forcedColorsHighlightRules =
     readAloudHighlightStyle === 'none'
       ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
@@ -997,6 +1030,26 @@ ${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}`;
 ${buildCharacterNameButtonBaseRule()}
 ${buildCharacterNameButtonThemeRules('rgba(140, 75, 0, 0.65)', '#8c4b00', '#8c4b00', false)}
 ${highlightRules}
+@media (prefers-contrast: more) {
+  :where(html) {
+    color-scheme: light;
+    background-color: #ffffff;
+    color: #000000;
+  }
+  a:any-link {
+    color: #0000ee !important;
+  }
+  a:visited {
+    color: #551a8b !important;
+  }
+  :focus-visible {
+    outline: 2px solid #000000 !important;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px #ffffff !important;
+  }
+${indentCssBlock(buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#000000', true), '  ')}
+${prefersContrastHighlightRules}
+}
 @media (forced-colors: active) {
   :where(html) {
     color-scheme: light dark;
@@ -1016,6 +1069,7 @@ ${highlightRules}
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+    box-shadow: none;
   }
 ${FORCED_COLORS_CHARACTER_NAME_RULE}
 ${forcedColorsHighlightRules}
