@@ -2598,6 +2598,13 @@ export function createReaderView(
     suppressSessionRestoreAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     mobileChrome.resetForSession();
     attachActiveRendererChromeListeners();
+    const activeRendererEl =
+      'firstElementChild' in viewport.root
+        ? (viewport.root.firstElementChild as { render?: () => void } | null)
+        : null;
+    if (typeof activeRendererEl?.render === 'function') {
+      activeRendererEl.render();
+    }
     updateSectionControls(session, session.currentPosition());
     viewport.focus();
   };

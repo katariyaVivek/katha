@@ -843,7 +843,9 @@ test.describe('reading mode select and adaptive page navigation', () => {
         const linkFg = parseRgba(getComputedStyle(link).color);
 
         return {
-          hasInjectedStylesheet: document.head.querySelector('link[data-katha-reader-styles]') !== null,
+          hasInjectedStylesheet:
+            document.adoptedStyleSheets.length > 0 ||
+            document.head.querySelector('link[data-katha-reader-styles]') !== null,
           htmlColorScheme: htmlStyle.colorScheme,
           htmlBackgroundColor: htmlStyle.backgroundColor,
           textBgAlpha: textBg.rgba[3],

@@ -4106,6 +4106,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       currentHighlights = [];
       currentIllustrations = [];
       showReaderView(session);
+      announceStatus(`Opened "${session.metadata.title}" — saving to your library.${layoutNote}${mediaOverlayNote}`);
       markFirstPageRendered(requestToken);
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
@@ -4164,7 +4165,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         if (storageWarning) {
           announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
         } else {
-          announceStatus(`Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`);
+          announceStatus(
+            `Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`,
+          );
         }
       })();
 
