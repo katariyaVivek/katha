@@ -2906,3 +2906,567 @@ ${parXml}
       .toContain(`Paragraph ${ch1StartParagraph - 2} describes`);
   });
 });
+
+// Minimal 1x1 transparent PNG for EPUB image and MathML annotation-xml fixtures.
+const TINY_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+function createCustomReadAloudEpub(options: {
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly style?: string;
+  readonly navItems?: ReadonlyArray<{ readonly href: string; readonly label: string }>;
+  readonly includeImage?: boolean;
+}): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const imgManifest = options.includeImage
+    ? '\n    <item id="img1" href="dot.png" media-type="image/png"/>'
+    : '';
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">${options.id}</dc:identifier>
+    <dc:title>${options.title}</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en-US</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>${imgManifest}
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+  const navLinks = (options.navItems ?? [{ href: 'chapter1.xhtml', label: 'Chapter 1' }])
+    .map((item) => `        <li><a href="${item.href}">${item.label}</a></li>`)
+    .join('\n');
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en-US">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+${navLinks}
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const styleBlock = options.style ? `\n    <style>${options.style}</style>` : '';
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:m="http://www.w3.org/1998/Math/MathML" lang="en-US" xml:lang="en-US">
+  <head><title>${options.title}</title>${styleBlock}</head>
+  <body>
+    ${options.body}
+  </body>
+</html>`;
+
+  const entries: Array<{ name: string; data: string | Buffer; method: typeof ZIP_METHOD_STORE | typeof ZIP_METHOD_DEFLATE }> = [
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+  ];
+  if (options.includeImage) {
+    entries.push({ name: 'OEBPS/dot.png', data: TINY_PNG_BYTES, method: ZIP_METHOD_STORE });
+  }
+  return buildZipBuffer(entries);
+}
+
+async function drainAllUtterances(page: Page, maxSteps = 120): Promise<SpeechStubSnapshot> {
+  for (let i = 0; i < maxSteps; i += 1) {
+    const advanced = await finishCurrentUtterance(page);
+    if (!advanced) break;
+    await page.waitForTimeout(20);
+  }
+  return getSpeechStubSnapshot(page);
+}
+
+test.describe('Read-aloud language switching, structure, images, MathML, and highlight styles', () => {
+  test('speaks floated blocks in DOM order, segments headings and lists, preserves pause/resume position, updates speed up and down, and starts/resumes from navigated fragment', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+
+    const epub = createCustomReadAloudEpub({
+      id: 'urn:uuid:77777777-3100-4222-8333-444444444444',
+      title: 'Harbor Structure Manual',
+      style:
+        '.float-right { float: right; width: 45%; } .float-left { float: left; width: 45%; } .clear { clear: both; } #read-from-here { margin-top: 1200px; padding-bottom: 1200px; }',
+      navItems: [
+        { href: 'chapter1.xhtml', label: 'Chapter 1: Overview' },
+        { href: 'chapter1.xhtml#read-from-here', label: 'Read From Here Section' },
+      ],
+      body: `
+        <p>Introductory harbor notice before sections.</p>
+        <section id="floats">
+          <p class="float-right">Paragraph 1: First logical block despite right float.</p>
+          <p class="float-left">Paragraph 2: Second logical block despite left float.</p>
+        </section>
+        <section id="structure" class="clear">
+          <h3>Text for testing TTS</h3>
+          <p>The above heading should not have run into this text.</p>
+          <p>This is a new paragraph.</p>
+          <ul>
+            <li>Red, green, blue</li>
+            <li>One, two, three</li>
+            <li>Alpha, bravo, charlie</li>
+          </ul>
+        </section>
+        <section id="read-from-here">
+          <h2>Read From Here Heading</h2>
+          <p>First fragment sentence at the pier. Second fragment sentence by the buoy. Third fragment sentence near the channel. Fourth fragment sentence at the jetty.</p>
+        </section>
+      `,
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'harbor-structure.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epub,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor Structure Manual' })).toBeVisible();
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+
+    // 1. Start from top: verify float DOM order and heading/paragraph/list segmentation
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => (await getSpeechStubSnapshot(page)).utterances.length).toBeGreaterThanOrEqual(1);
+
+    const fullSnap = await drainAllUtterances(page, 60);
+    const texts = fullSnap.utterances.map((u) => u.text.trim());
+
+    const p1FloatIdx = texts.findIndex((t) => t.includes('Paragraph 1:'));
+    const p2FloatIdx = texts.findIndex((t) => t.includes('Paragraph 2:'));
+    expect(p1FloatIdx).toBeGreaterThanOrEqual(0);
+    expect(p2FloatIdx).toBeGreaterThan(p1FloatIdx);
+
+    const h3Idx = texts.findIndex((t) => t === 'Text for testing TTS');
+    const p1StructIdx = texts.findIndex((t) => t.startsWith('The above heading should not have run into this text'));
+    const p2StructIdx = texts.findIndex((t) => t.startsWith('This is a new paragraph.'));
+    const li1Idx = texts.findIndex((t) => t === 'Red, green, blue');
+    const li2Idx = texts.findIndex((t) => t === 'One, two, three');
+    const li3Idx = texts.findIndex((t) => t === 'Alpha, bravo, charlie');
+    expect(h3Idx).toBeGreaterThanOrEqual(0);
+    expect(p1StructIdx).toBeGreaterThan(h3Idx);
+    expect(p2StructIdx).toBeGreaterThan(p1StructIdx);
+    expect(li1Idx).toBeGreaterThan(p2StructIdx);
+    expect(li2Idx).toBeGreaterThan(li1Idx);
+    expect(li3Idx).toBeGreaterThan(li2Idx);
+
+    // 2. Navigate via TOC to #read-from-here, start Read Aloud -> speaks from fragment, not intro
+    const countBeforeFragment = (await getSpeechStubSnapshot(page)).utterances.length;
+    await page.locator('#toc-toggle').click();
+    await page.getByRole('button', { name: 'Read From Here Section' }).click();
+    await page.locator('#toc-toggle').click();
+
+    await readAloudBtn.click();
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.length)
+      .toBeGreaterThan(countBeforeFragment);
+
+    const fragStartSnap = await getSpeechStubSnapshot(page);
+    const firstFragText = fragStartSnap.utterances[countBeforeFragment]?.text ?? '';
+    expect(firstFragText).not.toContain('Introductory harbor notice');
+    expect(firstFragText).toMatch(/Read From Here Heading|First fragment sentence/);
+
+    // Advance one utterance, then pause and resume -> exact same utterance index, text, and highlight
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.length)
+      .toBeGreaterThanOrEqual(countBeforeFragment + 2);
+
+    const snapBeforePause = await getSpeechStubSnapshot(page);
+    const pausedIndex = snapBeforePause.utterances.length - 1;
+    const pausedText = snapBeforePause.utterances[pausedIndex]!.text;
+    const highlightBeforePause = (await inspectActiveHighlight(page)).text;
+    expect(highlightBeforePause.length).toBeGreaterThan(0);
+
+    await readAloudBtn.click(); // Pause
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    await readAloudBtn.click(); // Resume
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const snapAfterResume = await getSpeechStubSnapshot(page);
+    expect(snapAfterResume.events).toContain('pause');
+    expect(snapAfterResume.events).toContain('resume');
+    expect(snapAfterResume.hasActive).toBe(true);
+    expect(snapAfterResume.utterances.length).toBe(snapBeforePause.utterances.length);
+    expect(snapAfterResume.utterances[pausedIndex]?.text).toBe(pausedText);
+    expect((await inspectActiveHighlight(page)).text).toBe(highlightBeforePause);
+
+    // 3. Speed selector updates rate up (1.5x) and down (0.75x)
+    const rateSelect = page.locator('#read-aloud-rate');
+    await expect(rateSelect).toBeVisible();
+    const countBeforeRate = snapAfterResume.utterances.length;
+    await rateSelect.selectOption('1.5');
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.length)
+      .toBeGreaterThan(countBeforeRate);
+    const fastSnap = await getSpeechStubSnapshot(page);
+    expect(fastSnap.utterances.at(-1)?.rate).toBe(1.5);
+
+    await rateSelect.selectOption('0.75');
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.length)
+      .toBeGreaterThan(fastSnap.utterances.length);
+    const slowSnap = await getSpeechStubSnapshot(page);
+    expect(slowSnap.utterances.at(-1)?.rate).toBe(0.75);
+
+    // 4. Advance one more sentence, stop via #read-aloud-stop, restart -> resumes at last spoken utterance
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.length)
+      .toBeGreaterThan(slowSnap.utterances.length);
+    const beforeStopSnap = await getSpeechStubSnapshot(page);
+    const lastSpokenBeforeStop = beforeStopSnap.utterances.at(-1)!.text;
+
+    await page.locator('#read-aloud-stop').click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+    expect((await getSpeechStubSnapshot(page)).hasActive).toBe(false);
+
+    await readAloudBtn.click();
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.length)
+      .toBeGreaterThan(beforeStopSnap.utterances.length);
+    const resumedSnap = await getSpeechStubSnapshot(page);
+    expect(resumedSnap.utterances.at(-1)?.text).toBe(lastSpokenBeforeStop);
+  });
+
+  test('switches voices automatically across 6 supported inline languages and returns to English', async ({ page }) => {
+    await installDeterministicSpeechStub(page, [
+      ...DEFAULT_STUB_VOICES,
+      { voiceURI: 'voice-it-it', name: 'Italian Italy', lang: 'it-IT', localService: true, default: false },
+      { voiceURI: 'voice-zh-cn', name: 'Chinese', lang: 'zh-CN', localService: true, default: false },
+      { voiceURI: 'voice-hi-in', name: 'Hindi', lang: 'hi-IN', localService: true, default: false },
+      { voiceURI: 'voice-ru-ru', name: 'Russian', lang: 'ru-RU', localService: true, default: false },
+    ]);
+
+    const epub = createCustomReadAloudEpub({
+      id: 'urn:uuid:77777777-3200-4222-8333-444444444444',
+      title: 'Multilingual Harbor Signals',
+      body: `
+        <p>Start of language testing.</p>
+        <p lang="de" xml:lang="de">Guten Morgen.</p>
+        <p lang="fr" xml:lang="fr">Bonjour.</p>
+        <p lang="it" xml:lang="it">Buongiorno.</p>
+        <p lang="zh-Hans" xml:lang="zh-Hans">早上好。</p>
+        <p lang="hi" xml:lang="hi">सुप्रभात।</p>
+        <p lang="ru" xml:lang="ru">Доброе утро.</p>
+        <p>End of language testing.</p>
+      `,
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'multilingual-signals.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epub,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Multilingual Harbor Signals' })).toBeVisible();
+
+    await page.locator('#read-aloud-toggle').click();
+    await expect.poll(async () => (await getSpeechStubSnapshot(page)).utterances.length).toBeGreaterThanOrEqual(1);
+
+    const snap = await drainAllUtterances(page, 60);
+    const expected = [
+      { needle: 'Guten Morgen', langPrefix: /^de\b/i, voiceURI: 'voice-de-de' },
+      { needle: 'Bonjour', langPrefix: /^fr\b/i, voiceURI: 'voice-fr-fr' },
+      { needle: 'Buongiorno', langPrefix: /^it\b/i, voiceURI: 'voice-it-it' },
+      { needle: '早上好', langPrefix: /^zh\b/i, voiceURI: 'voice-zh-cn' },
+      { needle: 'सुप्रभात', langPrefix: /^hi\b/i, voiceURI: 'voice-hi-in' },
+      { needle: 'Доброе утро', langPrefix: /^ru\b/i, voiceURI: 'voice-ru-ru' },
+      { needle: 'End of language testing', langPrefix: /^en\b/i, voiceURI: 'voice-en-us' },
+    ];
+
+    for (const item of expected) {
+      const match = snap.utterances.find((u) => u.text.includes(item.needle));
+      expect(match, `Expected utterance containing "${item.needle}"`).toBeDefined();
+      expect(match!.lang).toMatch(item.langPrefix);
+      expect(match!.voiceURI).toBe(item.voiceURI);
+    }
+  });
+
+  test('announces missing voices for unsupported inline languages without forcing English voice and continues reading', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page, [
+      { voiceURI: 'voice-en-us', name: 'English US', lang: 'en-US', localService: true, default: true },
+    ]);
+
+    const epub = createCustomReadAloudEpub({
+      id: 'urn:uuid:77777777-3250-4222-8333-444444444444',
+      title: 'Unsupported Voice Signals',
+      body: `
+        <p>Start of unsupported language test.</p>
+        <p lang="de" xml:lang="de">Guten Morgen.</p>
+        <p>End of language testing.</p>
+      `,
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'unsupported-voice.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epub,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Unsupported Voice Signals' })).toBeVisible();
+
+    await page.locator('#read-aloud-toggle').click();
+    await expect.poll(async () => (await getSpeechStubSnapshot(page)).utterances.length).toBeGreaterThanOrEqual(1);
+
+    const snap = await drainAllUtterances(page, 60);
+    const notice = snap.utterances.find((u) => /No voice available for (German|de)/i.test(u.text));
+    expect(notice, 'Expected missing-voice notice for German').toBeDefined();
+
+    const deUtterance = snap.utterances.find((u) => u.text.includes('Guten Morgen'));
+    expect(deUtterance, 'Expected German phrase utterance').toBeDefined();
+    expect(deUtterance!.lang).toMatch(/^de\b/i);
+    expect(deUtterance!.voiceURI).toBeNull();
+
+    const continued = snap.utterances.find((u) => u.text.includes('End of language testing'));
+    expect(continued, 'Expected continuation in English').toBeDefined();
+    expect(continued!.voiceURI).toBe('voice-en-us');
+  });
+
+  test('announces or skips image alt text via toggle, skips decorative images, and updates live highlight style', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+
+    const expectedAlt = 'Harbor beacon shining over calm evening water';
+    const epub = createCustomReadAloudEpub({
+      id: 'urn:uuid:77777777-3300-4222-8333-444444444444',
+      title: 'Harbor Images and Highlights',
+      includeImage: true,
+      body: `
+        <p>Text before the image.</p>
+        <p><img id="harbor-img" src="dot.png" alt="${expectedAlt}"/></p>
+        <p>Text after the image.</p>
+        <p>This text is before the decorative block image.</p>
+        <div><img src="dot.png" role="presentation" alt=""/></div>
+        <p>And this text is after the decorative block image.</p>
+        <p>This sentence is before the inline image <img src="dot.png" role="presentation" alt=""/> and this sentence is after the inline image.</p>
+      `,
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'harbor-images.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epub,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor Images and Highlights' })).toBeVisible();
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect.poll(async () => (await getSpeechStubSnapshot(page)).utterances.length).toBeGreaterThanOrEqual(1);
+
+    // 1. Live highlight color switching (default -> blue -> none)
+    const defaultBg = (await inspectActiveHighlight(page)).backgroundColor;
+    expect(defaultBg).not.toBe('');
+    expect(defaultBg).not.toBe('rgba(0, 0, 0, 0)');
+
+    const highlightSelect = page.locator('#read-aloud-highlight-style');
+    await highlightSelect.selectOption('blue');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).backgroundColor)
+      .not.toBe(defaultBg);
+
+    await highlightSelect.selectOption('none');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).backgroundColor)
+      .toBe('rgba(0, 0, 0, 0)');
+
+    await highlightSelect.selectOption('default');
+
+    // 2. Drain utterances with #read-aloud-announce-images enabled (default)
+    const snapOn = await drainAllUtterances(page, 60);
+    const onTexts = snapOn.utterances.map((u) => u.text.trim());
+    const beforeOnIdx = onTexts.findIndex((t) => t === 'Text before the image.');
+    const altOnIdx = onTexts.findIndex((t, i) => i > beforeOnIdx && t === expectedAlt);
+    const afterOnIdx = onTexts.findIndex((t, i) => i > altOnIdx && t === 'Text after the image.');
+    expect(beforeOnIdx).toBeGreaterThanOrEqual(0);
+    expect(altOnIdx).toBeGreaterThan(beforeOnIdx);
+    expect(afterOnIdx).toBeGreaterThan(altOnIdx);
+
+    // Block and inline decorative images (role="presentation", alt="") are skipped seamlessly
+    const blockBeforeIdx = onTexts.findIndex((t) => t === 'This text is before the decorative block image.');
+    const blockAfterIdx = onTexts.findIndex(
+      (t, i) => i > blockBeforeIdx && t === 'And this text is after the decorative block image.',
+    );
+    expect(blockBeforeIdx).toBeGreaterThanOrEqual(0);
+    expect(blockAfterIdx).toBe(blockBeforeIdx + 1);
+
+    const inlineBeforeIdx = onTexts.findIndex((t) => /This sentence is before the inline image/i.test(t));
+    const inlineAfterIdx = onTexts.findIndex(
+      (t, i) => i >= inlineBeforeIdx && /this sentence is after the inline image/i.test(t),
+    );
+    expect(inlineBeforeIdx).toBeGreaterThanOrEqual(0);
+    expect(inlineAfterIdx - inlineBeforeIdx).toBeLessThanOrEqual(1);
+
+    // 3. Uncheck #read-aloud-announce-images, restart chapter -> image alt text is skipped
+    await page.locator('#toc-toggle').click();
+    await page.getByRole('button', { name: 'Chapter 1' }).click();
+    await page.locator('#toc-toggle').click();
+
+    await readAloudBtn.click();
+    const announceImages = page.locator('#read-aloud-announce-images');
+    await expect(announceImages).toBeVisible();
+    await announceImages.uncheck();
+    await page.locator('#read-aloud-stop').click();
+
+    const countBeforeOff = (await getSpeechStubSnapshot(page)).utterances.length;
+    await page.locator('#toc-toggle').click();
+    await page.getByRole('button', { name: 'Chapter 1' }).click();
+    await page.locator('#toc-toggle').click();
+
+    await readAloudBtn.click();
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.length)
+      .toBeGreaterThan(countBeforeOff);
+
+    const snapOff = await drainAllUtterances(page, 60);
+    const offTexts = snapOff.utterances.slice(countBeforeOff).map((u) => u.text.trim());
+    const beforeOffIdx = offTexts.findIndex((t) => t === 'Text before the image.');
+    const afterOffIdx = offTexts.findIndex((t, i) => i > beforeOffIdx && t === 'Text after the image.');
+    expect(beforeOffIdx).toBeGreaterThanOrEqual(0);
+    expect(afterOffIdx).toBeGreaterThan(beforeOffIdx);
+    expect(offTexts.some((t) => t === expectedAlt)).toBe(false);
+  });
+
+  test('speaks display and inline MathML with mathematical structure and suppresses annotation-xml fallback alt text', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+
+    const epub = createCustomReadAloudEpub({
+      id: 'urn:uuid:77777777-3400-4222-8333-444444444444',
+      title: 'Harbor MathML Formulas',
+      includeImage: true,
+      body: `
+        <p>Text before display math.</p>
+        <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+          <mi>&#x03C3;</mi>
+          <mo>=</mo>
+          <msqrt>
+            <mfrac>
+              <mn>1</mn>
+              <mi>N</mi>
+            </mfrac>
+            <munderover>
+              <mo>&#x2211;</mo>
+              <mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow>
+              <mi>N</mi>
+            </munderover>
+            <msup>
+              <mrow><mo>(</mo><msub><mi>x</mi><mi>i</mi></msub><mo>-</mo><mi>&#x03BC;</mi><mo>)</mo></mrow>
+              <mn>2</mn>
+            </msup>
+          </msqrt>
+        </math>
+        <p>Text after display math.</p>
+        <p>Text before inline math.</p>
+        <p>Golden ratio <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">
+          <mi>&#x03C6;</mi>
+          <mo>=</mo>
+          <mfrac>
+            <mrow><mn>1</mn><mo>+</mo><msqrt><mn>5</mn></msqrt></mrow>
+            <mn>2</mn>
+          </mfrac>
+        </math> in inline prose.</p>
+        <p>Text after inline math.</p>
+        <p>Text before annotated math.</p>
+        <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+          <semantics>
+            <mrow>
+              <mi>y</mi><mo>-</mo><msub><mi>y</mi><mn>1</mn></msub>
+              <mo>=</mo>
+              <mfrac>
+                <mrow><msub><mi>y</mi><mn>2</mn></msub><mo>-</mo><msub><mi>y</mi><mn>1</mn></msub></mrow>
+                <mrow><msub><mi>x</mi><mn>2</mn></msub><mo>-</mo><msub><mi>x</mi><mn>1</mn></msub></mrow>
+              </mfrac>
+              <mo>(</mo><mi>x</mi><mo>-</mo><msub><mi>x</mi><mn>1</mn></msub><mo>)</mo>
+            </mrow>
+            <annotation-xml encoding="application/xhtml+xml">
+              <img xmlns="http://www.w3.org/1999/xhtml" src="dot.png" alt="MathML annotation fallback image description"/>
+            </annotation-xml>
+          </semantics>
+        </math>
+        <p>Text after annotated math.</p>
+      `,
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'harbor-mathml.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epub,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor MathML Formulas' })).toBeVisible();
+
+    await page.locator('#read-aloud-toggle').click();
+    await expect.poll(async () => (await getSpeechStubSnapshot(page)).utterances.length).toBeGreaterThanOrEqual(1);
+
+    const snap = await drainAllUtterances(page, 120);
+    const texts = snap.utterances.map((u) => u.text.trim());
+
+    const beforeDisplayIdx = texts.findIndex((t) => /Text before display math/i.test(t));
+    const afterDisplayIdx = texts.findIndex((t) => /Text after display math/i.test(t));
+    expect(beforeDisplayIdx).toBeGreaterThanOrEqual(0);
+    expect(afterDisplayIdx).toBeGreaterThan(beforeDisplayIdx);
+    const displaySlice = texts.slice(beforeDisplayIdx + 1, afterDisplayIdx);
+    const displayMath = displaySlice.find(
+      (t) =>
+        /sigma/i.test(t) &&
+        /equals/i.test(t) &&
+        /square root/i.test(t) &&
+        /fraction/i.test(t) &&
+        /sum/i.test(t) &&
+        /squared/i.test(t),
+    );
+    expect(displayMath, `Expected structured display MathML speech in ${JSON.stringify(displaySlice)}`).toBeDefined();
+
+    const beforeInlineIdx = texts.findIndex((t) => /Text before inline math/i.test(t));
+    const afterInlineIdx = texts.findIndex((t) => /Text after inline math/i.test(t));
+    expect(beforeInlineIdx).toBeGreaterThanOrEqual(0);
+    expect(afterInlineIdx).toBeGreaterThan(beforeInlineIdx);
+    const inlineSlice = texts.slice(beforeInlineIdx + 1, afterInlineIdx);
+    const inlineMath = inlineSlice.find(
+      (t) => /phi/i.test(t) && /equals/i.test(t) && /fraction/i.test(t) && /square root of 5/i.test(t) && /over 2/i.test(t),
+    );
+    expect(inlineMath, `Expected structured inline MathML speech in ${JSON.stringify(inlineSlice)}`).toBeDefined();
+
+    const beforeAnnotatedIdx = texts.findIndex((t) => /Text before annotated math/i.test(t));
+    const afterAnnotatedIdx = texts.findIndex((t) => /Text after annotated math/i.test(t));
+    expect(beforeAnnotatedIdx).toBeGreaterThanOrEqual(0);
+    expect(afterAnnotatedIdx).toBeGreaterThan(beforeAnnotatedIdx);
+    const annotatedSlice = texts.slice(beforeAnnotatedIdx + 1, afterAnnotatedIdx);
+    const annotatedMath = annotatedSlice.find(
+      (t) =>
+        /y\s+minus\s+y\s+sub\s+1/i.test(t) &&
+        /y\s+sub\s+2/i.test(t) &&
+        /x\s+sub\s+1/i.test(t) &&
+        /equals/i.test(t) &&
+        /(StartFraction|fraction|over)/i.test(t),
+    );
+    expect(annotatedMath, `Expected structured annotated MathML speech in ${JSON.stringify(annotatedSlice)}`).toBeDefined();
+    expect(texts.some((t) => /MathML annotation fallback/i.test(t))).toBe(false);
+  });
+});

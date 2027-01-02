@@ -21,14 +21,17 @@ function createTempDir(): string {
 function writeSyntheticDaisySuite(
   dir: string,
   checks: Array<{ id: string; book: string }>,
-  options: { omitBooks?: number; uncoveredCriteria?: number } = {},
+  options: { omitBooks?: number; uncoveredCriteria?: number; totalBooks?: number } = {},
 ): void {
-  const { omitBooks = 0, uncoveredCriteria = 23 } = options;
+  const { omitBooks = 0, uncoveredCriteria = 23, totalBooks = 12 } = options;
   const byBook = new Map<string, string[]>();
   for (const check of checks) {
     const list = byBook.get(check.book) ?? [];
     list.push(check.id);
     byBook.set(check.book, list);
+  }
+  for (let i = 1; byBook.size < totalBooks; i += 1) {
+    byBook.set(`uncovered-book-${String(i).padStart(2, '0')}`, []);
   }
 
   const entries = [...byBook.entries()].slice(0, Math.max(0, byBook.size - omitBooks));
@@ -401,10 +404,34 @@ describe('DAISY automated check inventory consistency', () => {
       ).toContain(`| \`${check.id}\` | \`${check.book}\` |`);
     }
 
+    const checksSource = readFileSync(CHECKS_MODULE, 'utf8');
+    expect(
+      checksSource,
+      'scripts/daisy-checks.mjs must not stub Web Speech APIs (installDeterministicSpeechStub)',
+    ).not.toContain('installDeterministicSpeechStub');
+    expect(
+      checksSource,
+      'scripts/daisy-checks.mjs must not define window.__daisySpeechStub',
+    ).not.toContain('__daisySpeechStub');
+    expect(
+      checksSource,
+      'scripts/daisy-checks.mjs must not override window.speechSynthesis',
+    ).not.toContain('speechSynthesis');
+    expect(
+      checksSource,
+      'scripts/daisy-checks.mjs must not stub SpeechSynthesisUtterance',
+    ).not.toContain('SpeechSynthesisUtterance');
     expect(
       doc,
-      'docs/TEST_SUITES.md must disclose installDeterministicSpeechStub for DAISY Read Aloud checks',
-    ).toContain('installDeterministicSpeechStub');
+      'docs/TEST_SUITES.md must not claim DAISY checks use installDeterministicSpeechStub',
+    ).not.toContain('installDeterministicSpeechStub');
+    const checksWithInitPage = (
+      mod.DAISY_CHECKS as Array<{ id: string; initPage?: unknown }>
+    ).filter((c) => typeof c.initPage === 'function');
+    expect(
+      checksWithInitPage.map((c) => c.id),
+      'Only MOA-NAV-100 may define initPage (for HTMLAudioElement playbackRate acceleration)',
+    ).toEqual(['MOA-NAV-100']);
     expect(
       doc,
       'docs/TEST_SUITES.md must disclose installMediaOverlayPlaybackRateHook for MOA-NAV-100',

@@ -274,16 +274,9 @@ book directory in memory via `packageEpubDirectory` (`scripts/w3c-zip.mjs`), ope
 Chromium with loopback-only networking (blocking service workers and non-loopback HTTP/WebSocket traffic, and failing
 any check that triggers blocked outbound requests), and writes schema-validated `daisy.passRate` and `daisy.covered`
 metrics to `.scores/daisy.json`. Any stale `.scores/daisy.json` is deleted before scoring begins, and every discovered
-criterion not listed below (including OS/hardware-level checks, external screen-reader cursor tests, and Advanced /
-Experimental books not yet supported) is recorded as `not_covered` and never counted as passed.
-
-**Web Speech stub disclosure (`installDeterministicSpeechStub`):** Headless Chromium ships without OS speech engines or
-system voices, so **25** of the **96** automated checks below (24 Read Aloud checks plus `reading-1510`) attach
-`installDeterministicSpeechStub` (`scripts/daisy-checks.mjs`) via `page.addInitScript`, replacing
-`window.speechSynthesis` and `window.SpeechSynthesisUtterance` with synthetic voices (`DEFAULT_STUB_VOICES` or
-per-check voice arrays) and `window.__daisySpeechStub.finishCurrent()` for deterministic utterance advancement. Voice
-selection checks therefore verify Katha's voice-matching and utterance-configuration logic against stub-injected voices
-rather than OS speech engines.
+criterion not listed below (including OS/hardware-level checks, external screen-reader cursor tests, Web Speech
+Read Aloud checks without an OS speech engine, and Advanced / Experimental books not yet supported) is recorded as
+`not_covered` and never counted as passed.
 
 | DAISY Criterion ID | Book | Automated Check Verifies |
 |---|---|---|
@@ -307,45 +300,24 @@ rather than OS speech engines.
 | `reading-710` | `epub30-test-0302` | Verifies clicking the internal hyperlink in `#reading-710` navigates to `supplement.xhtml#link-target-1` and activating Katha's `#history-back` go-back control returns to `#link-target-1a`. |
 | `reading-1210` | `epub30-test-0302` | Verifies the `Headings` tab (`#headings-list`) and `#next-heading-button`/`#prev-heading-button` advance and return active heading state without using the TOC. |
 | `reading-1310` | `epub30-test-0302` | Verifies the `Begin`..`End` passage in `#reading-1310` is selectable (`user-select` not `none`) and yields the expected text via `window.getSelection()`. |
-| `reading-1510` | `epub30-test-0302` | Verifies inline `lang`/`xml:lang` attributes (`de`, `fr`, `it`) in `#reading-1510` are preserved and Read Aloud switches utterance language and voice across `de`, `fr`, `it`, and back to `en-US` against stub-injected synthetic voices (`installDeterministicSpeechStub`). |
 | `visual-010` | `epub30-test-0303` | Verifies increasing and decreasing font size via `#typography-panel` scales headings, paragraphs, and list items uniformly in `#sample-text`. |
 | `visual-110` | `epub30-test-0303` | Verifies switching `#typography-theme` (`light` to `dark`) updates both foreground and background colors in reader content. |
 | `visual-310` | `epub30-test-0303` | Verifies selecting the `high-contrast` theme applies distinct high-contrast computed foreground and background colors to UI and book content while keeping `#visual-710 img` present and un-inverted (`filter: none`). |
 | `visual-410` | `epub30-test-0303` | Verifies magnifying root UI font size (`200%`) scales multiple toolbar and panel controls uniformly with zero horizontal overflow. |
 | `visual-510` | `epub30-test-0303` | Verifies switching `#typography-font` between `serif` and `sans-serif` updates computed `fontFamily` on chapter body content. |
 | `visual-550` | `epub30-test-0303` | Verifies block and inline MathML in `#visual-550` render, scale in height with font size changes, and adopt dark theme colors. |
-| `ReadAloud-010` | `epub30-test-0304` | Verifies activating `#read-aloud-toggle` initiates text-to-speech playback and speaks book content. |
-| `ReadAloud-110` | `epub30-test-0304` | Verifies pausing and resuming Read Aloud via `#read-aloud-toggle` stays at the same utterance text, index, and highlight without restarting or skipping, then advances sequentially. |
-| `ReadAloud-210` | `epub30-test-0304` | Verifies Read Aloud advances continuously across multiple sequential utterances until explicitly stopped via `#read-aloud-stop`. |
-| `ReadAloud-310` | `epub30-test-0304` | Verifies Read Aloud speaks Paragraph 1 before Paragraph 2 in `#ReadAloud-310` despite CSS float visual order. |
-| `ReadAloud-350` | `epub30-test-0304` | Verifies whether Read Aloud announces the image `alt` text for `#img267` in `#ReadAloud-350`. |
-| `ReadAloud-400` | `epub30-test-0304` | Verifies changing `#read-aloud-voice` updates `SpeechSynthesisUtterance.voice` on subsequent playback against stub-injected synthetic voices (`installDeterministicSpeechStub`). |
-| `ReadAloud-410` | `epub30-test-0304` | Verifies increasing and decreasing `#read-aloud-rate` (`1.5x` -> `0.75x`) updates `SpeechSynthesisUtterance.rate`. |
-| `ReadAloud-510` | `epub30-test-0304` | Verifies Read Aloud segments headings and following paragraphs in `#ReadAloud-510` into separate utterances. |
-| `ReadAloud-610` | `epub30-test-0304` | Verifies Read Aloud visually highlights spoken text (`[data-katha-read-aloud="true"]`) and moves the highlight as playback advances. |
 | `extdescription-010` | `epub30-test-0350` | Verifies `<details>`/`<summary>` below the image starts collapsed, expands on activation to reveal the extended description, and collapses again. |
 | `extdescription-020` | `epub30-test-0350` | Verifies activating `"Follow for extended description"` opens the separate XHTML description file and its backlink returns to `#extdescription-020`. |
 | `mathml-010` | `epub30-test-0360` | Verifies block MathML in `#mathml-010` renders as a block with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout (`inspectMathMLFractionGeometry`). |
 | `mathml-020` | `epub30-test-0360` | Verifies inline MathML in `#mathml-020` renders inline with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout (`inspectMathMLFractionGeometry`). |
 | `math-image-030` | `epub30-test-0360` | Verifies the block math image in `#math-image-030` loads with `alt` text followed by a collapsed `<details>`/`<summary>` that reveals native MathML on expansion. |
 | `math-image-040` | `epub30-test-0360` | Verifies the inline math image in `#math-image-040` loads with `alt` text while commented-out MathML remains hidden. |
-| `reading-010` | `epub30-test-0302` | Verifies Read Aloud starts at `#reading-010` when initiated from the navigated section position ("read from here"), not the top of the chapter. |
-| `reading-110` | `epub30-test-0302` | Verifies stopping Read Aloud and restarting resumes at the last spoken utterance (`#reading-110`) rather than resetting to the start of the chapter. |
-| `reading-510` | `epub30-test-0302` | Verifies TTS segments headings, paragraphs, and list items in `#reading-510` into distinct utterances so speech pauses naturally at block boundaries. |
 | `visual-710` | `epub30-test-0303` | Verifies the SVG image in `#visual-710` enlarges proportionally when reading font size increases without clipping or horizontal overflow. |
-| `AdvancedReadAloud-200` | `epub30-test-0370` | Verifies Read Aloud switches utterance language and voice automatically for inline `de`, `fr`, and `it` phrases and returns to `en-US` against stub-injected synthetic voices (`installDeterministicSpeechStub`). |
-| `AdvancedReadAloud-400` | `epub30-test-0370` | Verifies standalone image alternate text (`#img267`) is spoken when `#read-aloud-announce-images` is enabled and skipped when unchecked. |
-| `AdvancedReadAloud-600` | `epub30-test-0370` | Verifies changing `#read-aloud-highlight-style` updates the live Read Aloud highlight background color (including disabling highlight). |
-| `AdvancedReadAloud-800` | `epub30-test-0370` | Verifies Read Aloud speaks both block and inline MathML expressions in `#AdvancedReadAloud-800` with full mathematical structure. |
 | `history-010` | `epub30-test-exp-01` | Verifies following links to footnote, endnote (via dialog), glossary, and bibliography entries and returning directly to `#history-010`. |
 | `history-020` | `epub30-test-exp-01` | Verifies searching `"Apollo 13"`, jumping to a match in `Sample Text`, and returning directly to `#history-020` via `#history-back`. |
 | `history-030` | `epub30-test-exp-01` | Verifies jumping to page 20 via the page list and returning directly to `#history-030` via `#history-back`. |
 | `history-040` | `epub30-test-exp-01` | Verifies navigating via the Table of Contents to `Sample Text` and returning directly to `#history-040` via `#history-back`. |
 | `history-050` | `epub30-test-exp-01` | Verifies branching navigation history (`Contents -> Index -> Frontmatter -> Back -> Introduction`) unwinds cleanly back to `#history-050`. |
-| `Exp02-0010` | `epub30-test-exp-02` | Verifies Read Aloud selects matching language voices across all 6 inline languages (`de`, `fr`, `it`, `zh`, `hi`, `ru`) and returns to `en-US` against 7 stub-injected synthetic voices (`installDeterministicSpeechStub`) rather than OS speech engines. |
-| `Exp02-0020` | `epub30-test-exp-02` | Verifies Read Aloud announces missing voices for unsupported inline languages (`de`), leaves `utterance.voice = null` with `lang` preserved, and continues in `en-US` against a stub-injected English-only voice list (`installDeterministicSpeechStub`) rather than OS speech engines. |
-| `Exp02-0030` | `epub30-test-exp-02` | Verifies `#Exp02-0030` image alt text is spoken between surrounding paragraphs when enabled and skipped when `#read-aloud-announce-images` is unchecked. |
-| `Exp02-0040` | `epub30-test-exp-02` | Verifies Read Aloud speaks both display (`sigma`, `square root`, `fraction`, `sum`) and inline (`phi`, `square root of 5`, `over 2`) MathML in `#Exp02-0040`. |
 | `MOA-BASIC-010` | `epub30-test-0320` | Verifies Media Overlays availability is announced on open, starting playback highlights the synchronized SMIL element, and pausing stops cleanly. |
 | `MOA-BASIC-020` | `epub30-test-0320` | Verifies pausing (`aria-pressed="mixed"`) and resuming Media Overlay playback continues at the exact active SMIL phrase. |
 | `MOA-BASIC-030` | `epub30-test-0320` | Verifies closing the book to the library and reopening restores and resumes Media Overlay playback at the exact saved SMIL phrase. |
@@ -363,8 +335,7 @@ rather than OS speech engines.
 | `math-060` | `epub30-test-0330` | Verifies inline MathML in `#math-060` renders inline with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout. |
 | `math-070` | `epub30-test-0330` | Verifies block MathML in `#math-070` renders with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout. |
 | `math-080` | `epub30-test-0330` | Verifies `#math-080` exposes SVG `alt` + `aria-details` in the AXTree, expands the `DisclosureTriangle`, and renders the nested MathML. |
-| `math-090` | `epub30-test-0330` | Verifies `#math-090` renders native MathML, exposes `MathMLMath` without the fallback image in the AXTree, and speaks MathML without `<annotation-xml>` fallback. |
-| `math-150` | `epub30-test-0330` | Verifies Read Aloud speaks the `#math-150` MathML expression with its fraction and subscript structure. |
+| `math-090` | `epub30-test-0330` | Verifies `#math-090` renders native MathML geometry with the `<annotation-xml>` fallback image hidden and exposes `MathMLMath` without the fallback image in the Chromium AXTree (real DOM and AXTree only; no speech synthesis). |
 | `extdesc-010` | `epub30-test-0340` | Verifies the Chromium AXTree exposes `role=image` with `details="image1-extended-desc"` on the `<figure>` image in `#extdesc-010`. |
 | `extdesc-020` | `epub30-test-0340` | Verifies keyboard activation on `img[aria-details]` inside `<figure>` moves focus into `#image1-extended-desc` inside `<figcaption>`. |
 | `extdesc-030` | `epub30-test-0340` | Verifies the `DisclosureTriangle` inside `<figcaption>` toggles `expanded` (`false -> true -> false`), grows/shrinks in height, and keeps focus on `<summary>`. |
@@ -377,14 +348,14 @@ rather than OS speech engines.
 | `extdesc-100` | `epub30-test-0340` | Verifies following image link `#image2-link` moves focus to `#image2-extended-desc` and its backlink returns focus to `#image2-link`. |
 | `extdesc-110` | `epub30-test-0340` | Verifies the Chromium AXTree computes the image's full accessible description from the `<aside>` inside `<figcaption>`. |
 | `extdesc-120` | `epub30-test-0340` | Verifies the Chromium AXTree computes the image's full accessible description from the end-of-chapter `<aside>`. |
-| `extdesc-150` | `epub30-test-0340` | Verifies block decorative image (`role="presentation"`, `alt=""`) is omitted from the AXTree (`0` image nodes) and skipped seamlessly by Read Aloud. |
-| `extdesc-160` | `epub30-test-0340` | Verifies inline decorative graphic (`role="presentation"`, `alt=""`) is omitted from the AXTree (`0` image nodes) and skipped seamlessly by Read Aloud. |
+| `extdesc-150` | `epub30-test-0340` | Verifies block decorative image (`role="presentation"`, `alt=""`) is omitted from the Chromium AXTree (`0` image nodes; real DOM and AXTree only, no speech synthesis). |
+| `extdesc-160` | `epub30-test-0340` | Verifies inline decorative graphic (`role="presentation"`, `alt=""`) is omitted from the Chromium AXTree (`0` image nodes; real DOM and AXTree only, no speech synthesis). |
 | `extdesc-170` | `epub30-test-0340` | Verifies expanding the long `<details>` in `#extdesc-170` reveals full content in both scrolled and paginated views with the End-of-Chapter heading unclipped. |
 | `extdesc-180` | `epub30-test-0340` | Verifies expanding and collapsing `<details>` in both scrolled and paginated views leaves zero leftover whitespace or blank pages. |
 | `extdesc-220` | `epub30-test-0340` | Verifies cross-document extended description link jumps directly to `#image3-extended-desc` and its backlink returns to `#extdesc-220`. |
 | `extdesc-230` | `epub30-test-0340` | Verifies cross-document extended description link jumps directly to `#image3-extended-desc` and its backlink returns to `#extdesc-230`. |
 
-The remaining **24** criteria stay `not_covered` because they require an external screen reader/assistive technology, OS/store installer, or untrusted EPUB scripting that Katha intentionally blocks: `file-010` (app-store / OS download), `reading-610` (external screen-reader table cell/row/column navigation), `reading-810`..`reading-1110` (external screen-reader cursor navigation by character/word/line/paragraph), `reading-1410` (external AT MathML speech and sub-expression navigation), `visual-210` (OS high-contrast/display-brightness setting), `Exp02-0050`..`Exp02-0060` (SSML/PLS speech-engine lexicons unsupported by Web Speech API), `math-020` / `math-030` / `math-040` / `math-050` / `math-100` / `math-110` / `math-120` / `math-130` / `math-140` (external AT MathML speech, sub-expression navigation, highlighting, and braille/screen-reader modes that cannot be honestly verified in headless Chromium), and `extdesc-130`..`extdesc-140` / `extdesc-190`..`extdesc-210` (AT-only hidden description browsing and scripted progressive enhancement blocked by Katha's no-script CSP).
+The remaining **46** criteria stay `not_covered` because they require an OS speech engine / system voices, an external screen reader/assistive technology, OS/store installer, or untrusted EPUB scripting that Katha intentionally blocks: `file-010` (app-store / OS download), `reading-010` / `reading-110` / `reading-510` / `reading-1510`, `ReadAloud-010` / `ReadAloud-110` / `ReadAloud-210` / `ReadAloud-310` / `ReadAloud-350` / `ReadAloud-400` / `ReadAloud-410` / `ReadAloud-510` / `ReadAloud-610`, `AdvancedReadAloud-200` / `AdvancedReadAloud-400` / `AdvancedReadAloud-600` / `AdvancedReadAloud-800`, `Exp02-0010`..`Exp02-0040`, and `math-150` (Web Speech TTS checks requiring OS speech engines and system voices unavailable in headless Chromium; Katha's Read Aloud utterance generation, voice selection, MathML speech, image alt toggling, and highlight controls are covered by Playwright regression tests in `e2e/read-aloud.spec.ts`), `reading-610` (external screen-reader table cell/row/column navigation), `reading-810`..`reading-1110` (external screen-reader cursor navigation by character/word/line/paragraph), `reading-1410` (external AT MathML speech and sub-expression navigation), `visual-210` (OS high-contrast/display-brightness setting), `Exp02-0050`..`Exp02-0060` (SSML/PLS speech-engine lexicons unsupported by Web Speech API), `math-020` / `math-030` / `math-040` / `math-050` / `math-100` / `math-110` / `math-120` / `math-130` / `math-140` (external AT MathML speech, sub-expression navigation, highlighting, and braille/screen-reader modes that cannot be honestly verified in headless Chromium), and `extdesc-130`..`extdesc-140` / `extdesc-190`..`extdesc-210` (AT-only hidden description browsing and scripted progressive enhancement blocked by Katha's no-script CSP).
 
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 
