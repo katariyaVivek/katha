@@ -698,6 +698,11 @@ export function createReaderView(
   let illustrationOpen = false;
   let illustrationReturnFocusEl: HTMLElement | null = null;
   let selectedTocHref: string | null = null;
+  let tocDirty = false;
+  let sessionShowToken = 0;
+  let deferredRenderTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredTocTimer: ReturnType<typeof setTimeout> | null = null;
+  let deferredRenderHiddenEl: { readonly el: HTMLElement; readonly prevDisplay: string } | null = null;
   let activeIsFixedLayout = false;
   let activeRenditionOrientation: RenditionOrientation = 'auto';
   let orientationHintDismissed = false;
@@ -1446,6 +1451,9 @@ export function createReaderView(
       callbacks.onWhosWhoClose?.();
     }
     tocOpen = open;
+    if (open && tocDirty && currentSession) {
+      ensureTocRendered(currentSession);
+    }
     if (open && headingsDirty && currentSession) {
       syncHeadings(currentSession);
     }
@@ -1652,7 +1660,7 @@ export function createReaderView(
     });
   };
 
-  const attachActiveRendererChromeListeners = (): void => {
+  const attachActiveRendererChromeListeners = (skipInitialScrollRead = false): void => {
     const rendererEl =
       'firstElementChild' in viewport.root ? (viewport.root.firstElementChild as Element | null) : null;
     if (rendererEl === attachedRendererEl) {
@@ -1694,7 +1702,7 @@ export function createReaderView(
       mobileChrome.handleScrollOffset(offset);
     };
 
-    mobileChrome.setInitialScrollOffset(readRendererScrollOffset());
+    mobileChrome.setInitialScrollOffset(skipInitialScrollRead ? 0 : readRendererScrollOffset());
 
     const handleRendererLoad = (event: Event): void => {
       const detail = (event as CustomEvent<{ doc?: Document }>).detail;
@@ -2458,12 +2466,45 @@ export function createReaderView(
     bottomSheet.root,
   );
 
+  const clearDeferredSessionTasks = (): void => {
+    if (deferredRenderTimer !== null) {
+      clearTimeout(deferredRenderTimer);
+      deferredRenderTimer = null;
+    }
+    if (deferredTocTimer !== null) {
+      clearTimeout(deferredTocTimer);
+      deferredTocTimer = null;
+    }
+    if (deferredRenderHiddenEl) {
+      deferredRenderHiddenEl.el.style.display = deferredRenderHiddenEl.prevDisplay;
+      deferredRenderHiddenEl = null;
+    }
+  };
+
   const syncTocLocation = (session: BookSession, position: BookPosition): void => {
     const activeHref = findActiveTocHref(session.toc, session.sections, position, selectedTocHref);
     if (selectedTocHref !== null && activeHref !== selectedTocHref) {
       selectedTocHref = null;
     }
+    if (tocDirty) {
+      return;
+    }
     syncActiveTocItem(tocPanel.list, activeHref);
+  };
+
+  const ensureTocRendered = (session: BookSession): void => {
+    if (!tocDirty) {
+      return;
+    }
+    tocDirty = false;
+    if (deferredTocTimer !== null) {
+      clearTimeout(deferredTocTimer);
+      deferredTocTimer = null;
+    }
+    renderTocList(tocPanel.list, session.toc, (item) => {
+      callbacks.onSelectTocItem(item);
+    });
+    syncTocLocation(session, session.currentPosition());
   };
 
   const syncHeadings = (session: BookSession, activeHeadingIndex: number | null = null): void => {
@@ -2569,8 +2610,11 @@ export function createReaderView(
   };
 
   const showSession = (session: BookSession): void => {
+    const showToken = ++sessionShowToken;
+    clearDeferredSessionTasks();
     currentSession = session;
     headingsDirty = true;
+    tocDirty = true;
     selectedTocHref = null;
     toolbar.closeMoreMenu();
     closeExternalLink();
@@ -2605,30 +2649,60 @@ export function createReaderView(
     syncOrientationHint();
     typographyPanel.setTypographyDisabled(!session.supportsTypography);
     typographyPanel.setValues(session.currentTypography());
-    renderTocList(tocPanel.list, session.toc, (item) => {
-      callbacks.onSelectTocItem(item);
-    });
     tocPanel.setPageList(session.pageList ?? []);
     tocPanel.setActiveTab('contents');
     lastTrackedPosition = null;
     suppressRelocateAutoHideUntil = 0;
     suppressSessionRestoreAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     mobileChrome.resetForSession();
+    attachActiveRendererChromeListeners(true);
+    updateSectionControls(session, session.currentPosition());
     const activeRendererEl =
       'firstElementChild' in viewport.root
-        ? (viewport.root.firstElementChild as { render?: () => void } | null)
+        ? (viewport.root.firstElementChild as (HTMLElement & { render?: () => void }) | null)
         : null;
     if (typeof activeRendererEl?.render === 'function') {
-      activeRendererEl.render();
+      if (typeof setTimeout === 'function') {
+        const prevDisplay = activeRendererEl.style ? activeRendererEl.style.display : '';
+        if (activeRendererEl.style) {
+          activeRendererEl.style.display = 'none';
+          deferredRenderHiddenEl = { el: activeRendererEl, prevDisplay };
+        }
+        deferredRenderTimer = setTimeout(() => {
+          deferredRenderTimer = null;
+          if (deferredRenderHiddenEl?.el === activeRendererEl) {
+            deferredRenderHiddenEl = null;
+          }
+          if (activeRendererEl.style) {
+            activeRendererEl.style.display = prevDisplay;
+          }
+          if (showToken === sessionShowToken && currentSession === session && !root.hidden) {
+            activeRendererEl.render?.();
+          }
+        }, 0);
+      } else {
+        activeRendererEl.render();
+      }
     }
-    attachActiveRendererChromeListeners();
-    updateSectionControls(session, session.currentPosition());
+    if (typeof setTimeout === 'function') {
+      deferredTocTimer = setTimeout(() => {
+        deferredTocTimer = null;
+        if (showToken === sessionShowToken && currentSession === session && !root.hidden) {
+          ensureTocRendered(session);
+        }
+      }, 0);
+    } else {
+      ensureTocRendered(session);
+    }
     viewport.focus();
   };
 
   const resetForLibrary = (): void => {
+    sessionShowToken += 1;
+    clearDeferredSessionTasks();
     currentSession = null;
     headingsDirty = false;
+    tocDirty = false;
     selectedTocHref = null;
     activeIsFixedLayout = false;
     activeRenditionOrientation = 'auto';

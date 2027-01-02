@@ -153,7 +153,7 @@ function createValidatedArchiveLoader(
   entries: ReadonlyMap<string, Uint8Array>,
 ): FoliateLoader & { close: () => Promise<void> } {
   let archiveEntries: ReadonlyMap<string, Uint8Array> | null = entries;
-  const LOADER_YIELD_SLICE_MS = 10;
+  const LOADER_YIELD_SLICE_MS = 4;
   let lastYieldAt =
     typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
 
@@ -219,6 +219,10 @@ export interface LoadedEpub {
 
 export async function loadValidatedEpub(source: BookSource): Promise<LoadedEpub> {
   const bytes = await sourceToBytes(source);
+
+  // Yield to the event loop before ZIP validation so it starts in its own task
+  // rather than extending the dynamic module evaluation microtask checkpoint.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
   // Layer 1: Single-parser ZIP validation and inflation (SEC-03, SEC-04).
   // Validated entries are served directly to foliate-js without invoking zip.js.

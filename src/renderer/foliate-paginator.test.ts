@@ -733,5 +733,96 @@ describe('Paginator open-book TBT & forced-reflow guards (patch #13)', () => {
 
     paginator.destroy();
   });
+
+  it('Patch #14: measures image styles before documentElement/body writes, skips viewSize at start===0, and cancels superseded displays across yield', async () => {
+    // 1. Verify image getComputedStyle reads occur before documentElement/body style mutations
+    const ops: string[] = [];
+    const img = new FakeElement('img');
+    const { doc } = buildDocWithImages({
+      images: [{ el: img }],
+      onImageStyleRead: () => {
+        ops.push('read:img');
+      },
+    });
+    const docEl = doc.documentElement;
+    const body = doc.body;
+    const origDocSet = docEl.style.setProperty.bind(docEl.style);
+    docEl.style.setProperty = (k: string, v: string) => {
+      if (k === 'box-sizing') ops.push('write:docEl');
+      origDocSet(k, v);
+    };
+    const origBodySet = body.style.setProperty.bind(body.style);
+    body.style.setProperty = (k: string, v: string) => {
+      if (k === 'max-width') ops.push('write:body');
+      origBodySet(k, v);
+    };
+
+    const paginator = new Paginator();
+    paginator.setAttribute('flow', 'scrolled');
+    paginator.open({
+      dir: 'ltr',
+      sections: [{ load: async () => 'blob:https://example.test/ch1', unload: () => {} }],
+    });
+
+    const relocateDetails: Array<{ fraction?: number }> = [];
+    paginator.addEventListener('relocate', (ev) => {
+      relocateDetails.push((ev as CustomEvent<{ fraction?: number }>).detail);
+    });
+
+    const goToPromise = paginator.goTo({ index: 0, anchor: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const iframe = createdIframes.at(-1)!;
+    iframe.contentDocument = doc;
+    iframe.dispatch('load');
+    await goToPromise;
+
+    expect(ops[0]).toBe('read:img');
+    expect(ops.indexOf('read:img')).toBeLessThan(ops.indexOf('write:docEl'));
+    expect(ops.indexOf('read:img')).toBeLessThan(ops.indexOf('write:body'));
+
+    // 2. In scrolled mode at scrollTop === 0, #afterScroll() must report fraction 0 without reading viewSize
+    const container = createdContainers.at(-1)!;
+    const viewEl = container.children[0]!;
+    let viewElementRectReads = 0;
+    const origViewRect = viewEl.getBoundingClientRect.bind(viewEl);
+    viewEl.getBoundingClientRect = () => {
+      viewElementRectReads += 1;
+      return origViewRect();
+    };
+    container.scrollTop = 0;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relocateDetails.length).toBeGreaterThanOrEqual(1);
+    expect(relocateDetails.at(-1)?.fraction).toBe(0);
+    expect(viewElementRectReads).toBe(0);
+
+    paginator.destroy();
+
+    // 3. When section.load() takes >= 2ms, #display() yields before #createView() and destroy() cancels it
+    const iframesBefore = createdIframes.length;
+    const paginator2 = new Paginator();
+    paginator2.setAttribute('flow', 'scrolled');
+    paginator2.open({
+      dir: 'ltr',
+      sections: [
+        {
+          load: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            return 'blob:https://example.test/ch-slow';
+          },
+          unload: () => {},
+        },
+      ],
+    });
+
+    const slowGoTo = paginator2.goTo({ index: 0, anchor: 0 });
+    // Destroy while section.load() is still in flight
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    paginator2.destroy();
+    await slowGoTo;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    expect(createdIframes.length).toBe(iframesBefore);
+  });
 });
 

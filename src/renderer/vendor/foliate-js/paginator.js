@@ -346,6 +346,7 @@ class View {
     scrolled({ gap, columnWidth, alignXCenter }) {
         const vertical = this.#vertical
         const doc = this.document
+        const measuredImages = this.#measureImages()
         this.#setLeadingBlankColumn(false)
         setStylesImportant(doc.documentElement, {
             'box-sizing': 'border-box',
@@ -364,7 +365,7 @@ class View {
                 }
                 : { 'margin': 'auto' }),
         })
-        this.setImageSize()
+        this.setImageSize(measuredImages)
         this.expand()
     }
     columnize({ width, height, gap, columnWidth, alignXCenter, pageSpread, divisor }) {
@@ -372,6 +373,7 @@ class View {
         this.#size = vertical ? height : width
 
         const doc = this.document
+        const measuredImages = this.#measureImages()
         const needsLeadingBlankColumn = !vertical && divisor >= 2 && (
             (!this.#rtl && pageSpread === 'right') || (this.#rtl && pageSpread === 'left')
         )
@@ -409,23 +411,27 @@ class View {
                 }
                 : { 'margin': '0' }),
         })
-        this.setImageSize()
+        this.setImageSize(measuredImages)
         this.expand()
     }
-    setImageSize() {
-        const { width, height, margin } = this.#layout
-        const vertical = this.#vertical
+    #measureImages() {
         const doc = this.document
-        if (!doc?.body || !doc.defaultView) return
+        if (!doc?.body || !doc.defaultView) return null
         const elements = doc.body.querySelectorAll('img, svg, video')
-        if (elements.length === 0) return
-        // Read all computed styles before mutating inline styles to avoid per-element forced reflows.
+        if (elements.length === 0) return []
         const measured = []
         for (const el of elements) {
             const { maxHeight, maxWidth } = doc.defaultView.getComputedStyle(el)
             measured.push({ el, maxHeight, maxWidth })
         }
-        for (const { el, maxHeight, maxWidth } of measured) {
+        return measured
+    }
+    setImageSize(measured = null) {
+        const { width, height, margin } = this.#layout
+        const vertical = this.#vertical
+        const items = measured ?? this.#measureImages()
+        if (!items || items.length === 0) return
+        for (const { el, maxHeight, maxWidth } of items) {
             // preserve max size if they are already set
             setStylesImportant(el, {
                 'max-height': vertical
@@ -551,6 +557,9 @@ export class Paginator extends HTMLElement {
     #lastVisibleRange
     #transformTarget = null
     #transformListener = null
+    #topVertical = false
+    #displayToken = 0
+    #displayInFlight = false
     constructor() {
         super()
         const sheet = new CSSStyleSheet()
@@ -801,7 +810,7 @@ export class Paginator extends HTMLElement {
         const view = new View({
             container: this,
             onExpand: () => {
-                if (this.#loadingView === view) return
+                if (this.#loadingView === view || this.#displayInFlight) return
                 this.#scrollToAnchor(this.#anchor)
             },
         })
@@ -817,11 +826,10 @@ export class Paginator extends HTMLElement {
         this.#vertical = vertical
         const effectiveRtl = rtl || (!vertical && this.bookDir === 'rtl')
         this.#rtl = effectiveRtl
-        this.#top.classList.toggle('vertical', vertical)
-
-        // set background to `doc` background
-        // this is needed because the iframe does not fill the whole element
-        this.#background.style.background = background
+        if (this.#topVertical !== vertical) {
+            this.#topVertical = vertical
+            this.#top.classList.toggle('vertical', vertical)
+        }
 
         const { width, height } = this.#container.getBoundingClientRect()
         this.#lastRenderKey = this.#computeRenderKey(width, height, vertical, effectiveRtl)
@@ -834,6 +842,12 @@ export class Paginator extends HTMLElement {
         this.#margin = margin
 
         const g = parseFloat(style.getPropertyValue('--_gap')) / 100
+
+        // set background to `doc` background after geometry/style reads to avoid forced reflow
+        // this is needed because the iframe does not fill the whole element
+        if (background !== undefined) {
+            this.#background.style.background = background
+        }
         // The gap will be a percentage of the #container, not the whole view.
         // This means the outer padding will be bigger than the column gap. Let
         // `a` be the gap percentage. The actual percentage for the column gap
@@ -1067,6 +1081,7 @@ export class Paginator extends HTMLElement {
             this.#deferredAfterScrollTimer = setTimeout(() => {
                 this.#deferredAfterScrollTimer = null
                 if (
+                    this.#displayInFlight ||
                     this.#view !== viewAtSchedule ||
                     this.#index !== indexAtSchedule ||
                     !this.#view?.loaded ||
@@ -1090,6 +1105,7 @@ export class Paginator extends HTMLElement {
                 this.#deferredAfterScrollTimer = setTimeout(() => {
                     this.#deferredAfterScrollTimer = null
                     if (
+                        this.#displayInFlight ||
                         this.#view !== viewAtSchedule ||
                         this.#index !== indexAtSchedule ||
                         !this.#view?.loaded ||
@@ -1246,7 +1262,10 @@ export class Paginator extends HTMLElement {
 
         const index = this.#index
         const detail = { reason, range, index }
-        if (this.scrolled) detail.fraction = this.start / this.viewSize
+        if (this.scrolled) {
+            const start = this.start
+            detail.fraction = start === 0 ? 0 : start / this.viewSize
+        }
         else if (this.pages > 0) {
             const { page, pages } = this
             this.#header.style.visibility = page > 1 ? 'visible' : 'hidden'
@@ -1256,43 +1275,59 @@ export class Paginator extends HTMLElement {
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }
     async #display(promise) {
+        const displayToken = ++this.#displayToken
+        this.#displayInFlight = true
         this.#clearDeferredAfterScroll()
         this.#pendingScrollTarget = null
         this.#pendingReadAloudScrollTarget = null
-        const { index, src, anchor, onLoad, select } = await promise
-        this.#index = index
-        const hasFocus = this.#view?.document?.hasFocus()
-        if (src) {
-            const view = this.#createView()
-            const afterLoad = doc => {
-                if (this.#styles) {
-                    const sheets = this.#ensureAdoptedStyleSheets(doc)
-                    if (sheets) this.#styleMap.set(doc, sheets)
+        try {
+            const loadStart = typeof performance !== 'undefined' && typeof performance.now === 'function'
+                ? performance.now() : 0
+            const { index, src, anchor, onLoad, select } = await promise
+            if (displayToken !== this.#displayToken) return
+            if (src && loadStart > 0 && performance.now() - loadStart >= 2) {
+                // Yield to the event loop between section loading/sanitization and iframe creation
+                // so both do not combine into a single >50ms task on open.
+                await yieldMacrotask()
+                if (displayToken !== this.#displayToken) return
+            }
+            this.#index = index
+            const hasFocus = this.#view?.document?.hasFocus()
+            if (src) {
+                const view = this.#createView()
+                const afterLoad = doc => {
+                    if (this.#styles) {
+                        const sheets = this.#ensureAdoptedStyleSheets(doc)
+                        if (sheets) this.#styleMap.set(doc, sheets)
+                    }
+                    onLoad?.({ doc, index })
                 }
-                onLoad?.({ doc, index })
+                const beforeRender = this.#beforeRender.bind(this)
+                this.#loadingView = view
+                try {
+                    await view.load(src, afterLoad, beforeRender)
+                } finally {
+                    if (this.#loadingView === view) this.#loadingView = null
+                }
+                // Yield to the event loop between iframe load/layout and overlayer/anchor relocation
+                // so initial chapter open does not combine both into a single >50ms task.
+                await yieldMacrotask()
+                if (displayToken !== this.#displayToken || this.#view !== view || !view.loaded) return
+                this.dispatchEvent(new CustomEvent('create-overlayer', {
+                    detail: {
+                        doc: view.document, index,
+                        attach: overlayer => view.overlayer = overlayer,
+                    },
+                }))
+                this.#view = view
             }
-            const beforeRender = this.#beforeRender.bind(this)
-            this.#loadingView = view
-            try {
-                await view.load(src, afterLoad, beforeRender)
-            } finally {
-                if (this.#loadingView === view) this.#loadingView = null
-            }
-            // Yield to the event loop between iframe load/layout and overlayer/anchor relocation
-            // so initial chapter open does not combine both into a single >50ms task.
-            await yieldMacrotask()
-            if (this.#view !== view || !view.loaded) return
-            this.dispatchEvent(new CustomEvent('create-overlayer', {
-                detail: {
-                    doc: view.document, index,
-                    attach: overlayer => view.overlayer = overlayer,
-                },
-            }))
-            this.#view = view
+            if (displayToken === this.#displayToken) this.#displayInFlight = false
+            await this.scrollToAnchor((typeof anchor === 'function'
+                ? anchor(this.#view.document) : anchor) ?? 0, select)
+            if (hasFocus) this.focusView()
+        } finally {
+            if (displayToken === this.#displayToken) this.#displayInFlight = false
         }
-        await this.scrollToAnchor((typeof anchor === 'function'
-            ? anchor(this.#view.document) : anchor) ?? 0, select)
-        if (hasFocus) this.focusView()
     }
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
@@ -1490,6 +1525,8 @@ export class Paginator extends HTMLElement {
         this.#view.document.defaultView.focus()
     }
     destroy() {
+        this.#displayToken += 1
+        this.#displayInFlight = false
         this.#clearDeferredAfterScroll()
         this.#pendingReadAloudScrollTarget = null
         this.#observer.unobserve(this)
