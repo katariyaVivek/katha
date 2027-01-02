@@ -2479,7 +2479,10 @@ export function attributeQuotationsWithPairs(
             }
             if (tag.speakerClusterIndex !== null) {
               attributedCluster = tag.speakerClusterIndex;
-              attributionConfidence = 'high';
+              attributionConfidence = getCausalClusterState(clusters, tag.speakerClusterIndex, windowEnd)
+                ?.isDemographicRole
+                ? 'low'
+                : 'high';
               explicitPronoun = null;
               explicitPronounIsDemographic = false;
               demographicFallbackCluster = null;
@@ -2535,7 +2538,10 @@ export function attributeQuotationsWithPairs(
       if (tag) {
         if (tag.speakerClusterIndex !== null) {
           attributedCluster = tag.speakerClusterIndex;
-          attributionConfidence = 'high';
+          attributionConfidence = getCausalClusterState(clusters, tag.speakerClusterIndex, windowEnd)
+            ?.isDemographicRole
+            ? 'low'
+            : 'high';
           explicitPronoun = null;
           explicitPronounIsDemographic = false;
           demographicFallbackCluster = null;
@@ -2626,7 +2632,10 @@ export function attributeQuotationsWithPairs(
       if (tag) {
         if (tag.speakerClusterIndex !== null) {
           attributedCluster = tag.speakerClusterIndex;
-          attributionConfidence = 'high';
+          attributionConfidence = getCausalClusterState(clusters, tag.speakerClusterIndex, windowEnd)
+            ?.isDemographicRole
+            ? 'low'
+            : 'high';
           explicitPronoun = null;
           explicitPronounIsDemographic = false;
           demographicFallbackCluster = null;
@@ -2893,7 +2902,7 @@ export function attributeQuotationsWithPairs(
 
       if (preferPromotedDemographic) {
         attributedCluster = demographicFallbackCluster;
-        attributionConfidence = 'high';
+        attributionConfidence = 'low';
         if (demographicFallbackEvidenceOffset !== null) {
           speakerEvidenceOffset = Math.max(speakerEvidenceOffset, demographicFallbackEvidenceOffset);
         }
@@ -2938,7 +2947,7 @@ export function attributeQuotationsWithPairs(
         getCausalClusterState(clusters, demographicFallbackCluster, windowEnd) !== null
       ) {
         attributedCluster = demographicFallbackCluster;
-        attributionConfidence = 'high';
+        attributionConfidence = 'low';
         if (demographicFallbackEvidenceOffset !== null) {
           speakerEvidenceOffset = Math.max(speakerEvidenceOffset, demographicFallbackEvidenceOffset);
         }
