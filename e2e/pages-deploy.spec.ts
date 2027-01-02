@@ -141,8 +141,24 @@ async function waitForChapterFrameWithText(page: Page, expectedText: string): Pr
 async function waitForControllingServiceWorker(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready;
-    if (!registration.active) {
+    const activeWorker = registration.active;
+    if (!activeWorker) {
       throw new Error('Expected active service worker registration');
+    }
+    if (activeWorker.state !== 'activated') {
+      await new Promise<void>((resolveReady, rejectReady) => {
+        const onStateChange = () => {
+          if (activeWorker.state === 'activated') {
+            activeWorker.removeEventListener('statechange', onStateChange);
+            resolveReady();
+          } else if (activeWorker.state === 'redundant') {
+            activeWorker.removeEventListener('statechange', onStateChange);
+            rejectReady(new Error('Service worker became redundant before activating'));
+          }
+        };
+        activeWorker.addEventListener('statechange', onStateChange);
+        onStateChange();
+      });
     }
     if (!navigator.serviceWorker.controller) {
       await new Promise<void>((resolveReady) => {

@@ -1362,6 +1362,68 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(dom.getActiveElement()).toBe(notesToggle);
   });
 
+  it('closes open side panels before dismissing #highlight-selection-bar on Escape unless focus is inside the selection bar on desktop', () => {
+    const dom = installStubDom();
+    const onClearHighlightSelection = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+      onClearHighlightSelection,
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    const selectionBar = dom.elementsById.get('highlight-selection-bar')!;
+    const selectionDismissBtn = dom.elementsById.get('highlight-selection-dismiss')!;
+    const tocPanel = dom.elementsById.get('toc-panel')!;
+    const tocToggle = dom.elementsById.get('toc-toggle')!;
+
+    const sampleSelection = {
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:16)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Chapter 1',
+      text: 'Call me Ishmael.',
+    };
+
+    // 1. With #highlight-selection-bar and #toc-panel open (focus outside selection bar),
+    // 1st Escape closes #toc-panel and keeps the selection intact; 2nd Escape clears selection.
+    readerView.setHighlightSelection(sampleSelection);
+    readerView.setTocOpen(true);
+    expect(selectionBar.hidden).toBe(false);
+    expect(tocPanel.hidden).toBe(false);
+
+    const escPanel = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escPanel.event);
+    expect(escPanel.isDefaultPrevented()).toBe(true);
+    expect(tocPanel.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(tocToggle);
+    expect(onClearHighlightSelection).not.toHaveBeenCalled();
+
+    const escBar = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escBar.event);
+    expect(escBar.isDefaultPrevented()).toBe(true);
+    expect(onClearHighlightSelection).toHaveBeenCalledTimes(1);
+
+    // 2. With docked #toc-panel open and focus inside #highlight-selection-bar,
+    // Escape clears #highlight-selection-bar first and leaves #toc-panel open.
+    onClearHighlightSelection.mockClear();
+    readerView.setHighlightSelection(sampleSelection);
+    readerView.setTocOpen(true);
+    selectionDismissBtn.focus();
+
+    const escFocusedBar = makeKeyEvent({ key: 'Escape', target: selectionDismissBtn as unknown as EventTarget });
+    readerView.handleContentKeydown(escFocusedBar.event);
+    expect(escFocusedBar.isDefaultPrevented()).toBe(true);
+    expect(onClearHighlightSelection).toHaveBeenCalledTimes(1);
+    expect(tocPanel.hidden).toBe(false);
+  });
+
   it('defers session.getHeadings() while the TOC panel is closed and syncs lazily when opened', () => {
     const dom = installStubDom();
     const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
