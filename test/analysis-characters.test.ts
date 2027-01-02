@@ -2979,4 +2979,59 @@ describe('no-spoiler property for character discovery', () => {
       }
     }
   });
+
+  it('promotes recurring open-vocabulary lowercase speech-verb role speakers at >= 3 mentions while excluding demographics, epithets, non-persons, and pre-nominal adjectives', () => {
+    const segments = [
+      'Clara Vance walked down to the pier and Clara Vance called across the water. ',
+      '"Is the crossing open?" asked Clara Vance. ',
+      '"Mind the tide," said the ferryman, steadying the oar. ',
+      'The ferryman replied, "We leave at noon." ',
+      '"Thank you," said Clara Vance. ',
+      '"Step aboard quickly," cried the ferryman. ',
+      // Negative control 1: fewer than 3 speech-verb mentions does not promote
+      '"The gears are loose," said the clockmaker. ',
+      'The clockmaker muttered, "Give me an hour." ',
+      // Negative control 2: demographic and epithet nouns do not promote even with 3+ speech verbs
+      '"Wait for me," said the lad. ',
+      '"I am coming," cried the lad. ',
+      'The lad replied, "Right away." ',
+      '"Never mind," said the rascal. ',
+      '"Watch out," shouted the rascal. ',
+      'The rascal snapped, "Leave it alone." ',
+      // Negative control 3: non-person nouns and pre-nominal adjectives do not extract
+      '"Listen," whispered the wind. ',
+      '"Hush," whispered the wind. ',
+      '"Cold," whispered the wind. ',
+      '"Move along," said the irritable old man. ',
+      '"Move along," cried the irritable old man. ',
+      '"Move along," shouted the irritable old man.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+
+    const ferryman = fullResult.characters.find((c) => allNamesOf(c).has('the ferryman'));
+    expect(ferryman).toBeDefined();
+    expect(ferryman!.mainName).toBe('the ferryman');
+
+    // Negative controls must not be promoted
+    expect(fullResult.characters.some((c) => allNamesOf(c).has('the clockmaker'))).toBe(false);
+    expect(fullResult.characters.some((c) => allNamesOf(c).has('the lad'))).toBe(false);
+    expect(fullResult.characters.some((c) => allNamesOf(c).has('the rascal'))).toBe(false);
+    expect(fullResult.characters.some((c) => allNamesOf(c).has('the wind'))).toBe(false);
+    expect(fullResult.characters.some((c) => allNamesOf(c).has('the irritable'))).toBe(false);
+
+    // Dialogue attribution once promoted (3rd mention)
+    const ferrymanQuotes = fullResult.quotations.filter((q) => q.speaker === 'the ferryman');
+    expect(ferrymanQuotes.length).toBeGreaterThanOrEqual(1);
+
+    // Strict causal prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
 });

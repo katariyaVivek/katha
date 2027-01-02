@@ -164,6 +164,99 @@ const SPEECH_VERBS_FOR_ROLE: ReadonlySet<string> = new Set([
   'retorted', 'snapped', 'sighed', 'groaned', 'laughed', 'smiled', 'spoke',
 ]);
 
+// Strict dialogue-only speech verbs used when discovering an open-vocabulary lowercase
+// "the <noun>" speaker (excludes verbs like "continued" or "returned" that commonly take
+// non-human subjects such as "the rain continued" or "the weather returned").
+const STRICT_SPEECH_VERBS_FOR_OPEN_ROLE: ReadonlySet<string> = new Set([
+  'said', 'says', 'asked', 'asks', 'replied', 'replies', 'answered', 'answers',
+  'cried', 'cries', 'exclaimed', 'whispered', 'murmured', 'muttered', 'shouted',
+  'interrupted', 'observed', 'remarked', 'declared', 'explained', 'insisted',
+  'protested', 'demanded', 'inquired', 'enquired', 'responded', 'retorted',
+  'snapped', 'spoke',
+]);
+
+// Common non-person, collective, demographic, epithet, and anaphoric nouns excluded from
+// open-vocabulary lowercase "the <noun>" speech-verb role discovery.
+const NON_ROLE_SPEAKER_NOUNS: ReadonlySet<string> = new Set([
+  'latter', 'former', 'other', 'others', 'same', 'rest', 'whole', 'first', 'second', 'third',
+  'elder', 'younger', 'senior', 'junior',
+  'lad', 'lass', 'chap', 'bloke', 'kid', 'babe', 'infant', 'youth',
+  'whelp', 'rascal', 'scoundrel', 'villain', 'rogue', 'wretch', 'fool', 'brute', 'beast',
+  'creature', 'devil', 'fiend', 'monster',
+  'voice', 'voices', 'crowd', 'company', 'party', 'group', 'world', 'people', 'public',
+  'letter', 'note', 'paper', 'book', 'clock', 'bell', 'wind', 'door', 'room', 'house',
+  'weather', 'time', 'day', 'night', 'year', 'morning', 'evening', 'sun', 'moon',
+  'rain', 'snow', 'water', 'fire', 'earth', 'sky', 'air', 'sea', 'ground', 'floor',
+  'wall', 'window', 'table', 'chair', 'bed', 'road', 'street', 'way', 'end', 'side',
+  'part', 'place', 'thing', 'matter', 'fact', 'case', 'point', 'question', 'answer',
+  'word', 'words', 'story', 'tale', 'song', 'sound', 'noise', 'silence', 'light',
+  'dark', 'shadow', 'truth', 'law', 'news', 'message', 'report', 'rumor', 'rumour',
+  'sign', 'signal', 'name', 'title', 'police',
+]);
+
+const INVERTED_ROLE_FOLLOW_WORDS: ReadonlySet<string> = new Set([
+  'who', 'as', 'with', 'in', 'to', 'at', 'from', 'and', 'but', 'after', 'before',
+]);
+
+function isOpenRoleSpeechHead(
+  tokens: readonly Token[],
+  theIndex: number,
+  nounTok: Token,
+  allowInverted: boolean,
+): boolean {
+  if (
+    nounTok.isCapitalized ||
+    nounTok.isAllCaps ||
+    nounTok.isPossessive ||
+    nounTok.insideQuotes ||
+    nounTok.lower.length < 3
+  ) {
+    return false;
+  }
+  const w = nounTok.lower;
+  if (
+    STOPWORDS.has(w) ||
+    FUNCTION_STOPWORDS.has(w) ||
+    ROLE_ADJECTIVES.has(w) ||
+    NON_PERSON_SUFFIXES.has(w) ||
+    COLLECTIVE_GROUP_NOUNS.has(w) ||
+    NON_ROLE_SPEAKER_NOUNS.has(w) ||
+    w.endsWith('ly') ||
+    w.endsWith('ing') ||
+    w.endsWith('ed') ||
+    (w.endsWith('s') && !w.endsWith('ss'))
+  ) {
+    return false;
+  }
+
+  // Direct subject: "the <noun> said" / "The <noun> replied"
+  if (isNextTokenVerb(tokens, theIndex + 2, STRICT_SPEECH_VERBS_FOR_OPEN_ROLE)) {
+    return true;
+  }
+
+  // Inverted dialogue tag: '"..." said the <noun>,' / '"..." cried the <noun>.'
+  if (allowInverted && isPrevTokenSpeechVerb(tokens, theIndex)) {
+    const afterTok = theIndex + 2 < tokens.length ? tokens[theIndex + 2] : undefined;
+    if (afterTok === undefined) return true;
+    if (!afterTok.isWord) {
+      return (
+        afterTok.raw === ',' ||
+        afterTok.raw === '.' ||
+        afterTok.raw === ';' ||
+        afterTok.raw === '!' ||
+        afterTok.raw === '?' ||
+        afterTok.raw === '\u2014' ||
+        afterTok.raw === '\u2013' ||
+        afterTok.raw === '-' ||
+        isQuoteChar(afterTok.raw)
+      );
+    }
+    return INVERTED_ROLE_FOLLOW_WORDS.has(afterTok.lower);
+  }
+
+  return false;
+}
+
 const PLACE_PRONE_TITLES: ReadonlySet<string> = new Set([
   'king', 'queen', 'prince', 'princess', 'duke', 'duchess', 'lord', 'lady',
   'saint', 'st', 'count', 'baron', 'earl',
@@ -1750,6 +1843,19 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
   // Capitalized role titles ("the Colonel", "the Duchess") with repeated strictly non-spatial
   // mentions or a person-signal verb are also treated as named role characters.
   if (isPureRoleCluster) {
+    const hasCapitalizedRole = Array.from(cluster.surfaceCounts.values()).some(
+      (entry) => entry.isRolePhrase && entry.display.length > 4 && UPPER_START_RE.test(entry.display.slice(4)),
+    );
+    const hasKnownRolePhrase = Array.from(cluster.rolePhrases).some((phrase) => {
+      const words = phrase.trim().toLowerCase().split(/\s+/);
+      const head = words[words.length - 1] ?? '';
+      return isKnownRoleNoun(head);
+    });
+    if (!hasCapitalizedRole && !hasKnownRolePhrase) {
+      // Open-vocabulary lowercase "the <noun>" role speakers require repeated direct speech
+      // attribution (>= 3 speech-verb mentions) so incidental descriptors do not promote.
+      return cluster.speechVerbCount >= 3;
+    }
     if (cluster.speechVerbCount >= 1) {
       return true;
     }
@@ -1764,9 +1870,6 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
         return false;
       }
     }
-    const hasCapitalizedRole = Array.from(cluster.surfaceCounts.values()).some(
-      (entry) => entry.isRolePhrase && entry.display.length > 4 && UPPER_START_RE.test(entry.display.slice(4)),
-    );
     if (hasCapitalizedRole) {
       if (cluster.titles.size > 0) {
         return spatialRatioOk;
@@ -3741,10 +3844,15 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               isValidNameToken(tokens[i + 2]!) &&
               !STOPWORDS.has(tokens[i + 2]!.lower) &&
               !NON_PERSON_SUFFIXES.has(tokens[i + 2]!.lower);
-            if (
-              isKnownRoleNoun(next.lower) &&
+            const isOpenSpeechRole =
+              !isKnownRoleNoun(next.lower) &&
               !followedByProperName &&
-              (isPrevTokenSpeechVerb(tokens, i) || isNextTokenRoleVerb(tokens, i + 2))
+              isOpenRoleSpeechHead(tokens, i, next, true);
+            if (
+              !followedByProperName &&
+              ((isKnownRoleNoun(next.lower) &&
+                (isPrevTokenSpeechVerb(tokens, i) || isNextTokenRoleVerb(tokens, i + 2))) ||
+                isOpenSpeechRole)
             ) {
               const hasSpeechVerb =
                 isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
@@ -3920,9 +4028,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             continue;
           }
         } else if (!next.isCapitalized && !next.isAllCaps) {
+          const isOpenSpeechRole =
+            !isKnownRoleNoun(next.lower) && isOpenRoleSpeechHead(tokens, i, next, false);
           if (
-            isKnownRoleNoun(next.lower) &&
-            isNextTokenRoleVerb(tokens, i + 2)
+            (isKnownRoleNoun(next.lower) && isNextTokenRoleVerb(tokens, i + 2)) ||
+            isOpenSpeechRole
           ) {
             const hasSpeechVerb = isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
             const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, i + 2);
