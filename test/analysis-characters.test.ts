@@ -2887,4 +2887,96 @@ describe('no-spoiler property for character discovery', () => {
       }
     }
   });
+
+  it('prevents female full names from absorbing unpromoted bare surnames while allowing male full names to merge', () => {
+    const segments = [
+      'The clerk spoke briefly with Bramwell near the stage door. ',
+      'Miss Josephine Bramwell entered the tent and Miss Josephine Bramwell bowed to the crowd. ',
+      'Later, Josephine laughed at the rehearsal. ',
+      'Mr. Bramwell greeted the visitors and Mr. Bramwell checked the tickets. ',
+      '"Step inside," called Mr. Bramwell. ',
+      '"Right away," replied Miss Josephine Bramwell. ',
+      // Positive control: unpromoted bare surname still merges with a male full name
+      'Down the lane, Halstead paused by the gate. ',
+      'Julian Halstead unlocked the door and Julian Halstead lit the lantern.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+
+    const missJosephine = fullResult.characters.find((c) =>
+      allNamesOf(c).has('miss josephine bramwell'),
+    );
+    const mrBramwell = fullResult.characters.find((c) => allNamesOf(c).has('mr. bramwell'));
+    expect(missJosephine).toBeDefined();
+    expect(mrBramwell).toBeDefined();
+    expect(missJosephine!.id).not.toBe(mrBramwell!.id);
+    expect(allNamesOf(missJosephine!).has('bramwell')).toBe(false);
+    expect(allNamesOf(mrBramwell!).has('bramwell')).toBe(true);
+    expect(fullResult.quotations.map((q) => q.speaker)).toEqual([
+      'Mr. Bramwell',
+      'Miss Josephine Bramwell',
+    ]);
+
+    const julianHalstead = fullResult.characters.find((c) =>
+      allNamesOf(c).has('julian halstead'),
+    );
+    expect(julianHalstead).toBeDefined();
+    expect(allNamesOf(julianHalstead!).has('halstead')).toBe(true);
+
+    // Strict causal prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
+
+  it('keeps Mr. <Surname> separate from a bare-given-introduced untitled son when Mrs. <Surname> is promoted', () => {
+    const segments = [
+      'Mrs. Calder sat in the parlor and Mrs. Calder stitched a hem. ',
+      'Frederic ran up the stairs and Frederic tossed his coat onto a chair. ',
+      'Frederic Calder opened the window and Frederic Calder looked at the rain. ',
+      'Mr. Calder arrived from the harbor and Mr. Calder hung up his hat. ',
+      '"Dinner is early," said Mr. Calder. ',
+      '"I am ready," answered Frederic Calder. ',
+      // Positive control: a male character introduced by full name (not bare given name)
+      // still merges with Mr. <Surname> even when Mrs. <Surname> exists
+      'Across the square, Mrs. Lindholm poured tea and Mrs. Lindholm smiled. ',
+      'Arthur Lindholm entered the room and Arthur Lindholm greeted the guests. ',
+      'Mr. Lindholm sat by the hearth.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+
+    const frederic = fullResult.characters.find((c) => allNamesOf(c).has('frederic calder'));
+    const mrCalder = fullResult.characters.find((c) => allNamesOf(c).has('mr. calder'));
+    const mrsCalder = fullResult.characters.find((c) => allNamesOf(c).has('mrs. calder'));
+    expect(frederic).toBeDefined();
+    expect(mrCalder).toBeDefined();
+    expect(mrsCalder).toBeDefined();
+    expect(frederic!.id).not.toBe(mrCalder!.id);
+    expect(mrCalder!.id).not.toBe(mrsCalder!.id);
+    expect(allNamesOf(frederic!).has('mr. calder')).toBe(false);
+    expect(fullResult.quotations.map((q) => q.speaker)).toEqual([
+      'Mr. Calder',
+      'Frederic Calder',
+    ]);
+
+    const arthur = fullResult.characters.find((c) => allNamesOf(c).has('arthur lindholm'));
+    expect(arthur).toBeDefined();
+    expect(allNamesOf(arthur!).has('mr. lindholm')).toBe(true);
+
+    // Strict causal prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
 });
