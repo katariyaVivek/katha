@@ -3191,7 +3191,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             (c.surnames.has(mention.surname!) ||
               (c.singleWords.has(mention.surname!) &&
                 c.givens.size === 0 &&
-                !(mentionGenderForFull === 'female' && c.titles.size === 0 && c.promoted))),
+                !(mentionGenderForFull === 'female' && c.titles.size === 0))),
         );
         const hasBlockedMrsConflict =
           mention.title === null &&
@@ -3290,6 +3290,12 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             getEffectiveClusterGender(other) === 'male' &&
             (other.surnames.has(word) || other.singleWords.has(word)),
         );
+      const hasPromotedMarriedFemaleSameSurname = clusters.some(
+        (other) =>
+          other.promoted &&
+          other.titles.has('mrs') &&
+          (other.surnames.has(word) || other.singleWords.has(word)),
+      );
       const surnameMatches = clusters.filter(
         (c) =>
           isClusterCompatibleWithMention(c, mention) &&
@@ -3311,7 +3317,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             c.titles.size === 0 &&
             !c.singleWords.has(word) &&
             wasIntroducedByBareSingleWord(c) &&
-            hasOtherPromotedMaleSameSurname(c)
+            (hasOtherPromotedMaleSameSurname(c) || hasPromotedMarriedFemaleSameSurname)
           ) &&
           (c.surnames.has(word) || (c.singleWords.has(word) && c.givens.size === 0 && c.titles.size > 0)),
       );
