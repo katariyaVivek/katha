@@ -971,4 +971,76 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     expect(forcedActive.quoteStyle).toBe('solid');
     expect(forcedActive.quoteColor).toBe(forcedProbe.highlight);
   });
+
+  test('dismisses open panels and mobile bottom sheet before highlight selection bar on Escape', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const selectionBar = page.locator('#highlight-selection-bar');
+    const tocPanel = page.locator('#toc-panel');
+    const tocToggle = page.locator('#toc-toggle');
+    const bottomSheet = page.locator('#reader-bottom-sheet');
+
+    // 1. Desktop (1280x720): Escape closes #toc-panel before #highlight-selection-bar
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-escape-panels.epub');
+
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await expect(selectionBar).toBeVisible();
+
+    await tocToggle.click();
+    await expect(tocPanel).toBeVisible();
+    await expect(selectionBar).toBeVisible();
+
+    // 1st Escape: closes #toc-panel and restores focus to #toc-toggle, keeping #highlight-selection-bar intact
+    await page.keyboard.press('Escape');
+    await expect(tocPanel).toBeHidden();
+    await expect(tocToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(tocToggle).toBeFocused();
+    await expect(selectionBar).toBeVisible();
+    await expect(selectionBar).toContainText('Call me Ishmael.');
+
+    // 2nd Escape: now that no panel is open, dismisses #highlight-selection-bar
+    await page.keyboard.press('Escape');
+    await expect(selectionBar).toBeHidden();
+
+    // Desktop edge case: when focus is inside #highlight-selection-bar with docked #toc-panel open,
+    // Escape dismisses #highlight-selection-bar first, then #toc-panel on the next Escape
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await expect(selectionBar).toBeVisible();
+    await tocToggle.click();
+    await expect(tocPanel).toBeVisible();
+    await page.locator('#highlight-selection-dismiss').focus();
+    await page.keyboard.press('Escape');
+    await expect(selectionBar).toBeHidden();
+    await expect(tocPanel).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(tocPanel).toBeHidden();
+    await expect(tocToggle).toBeFocused();
+
+    // 2. Mobile (390x844): Escape closes #reader-bottom-sheet / #toc-panel while #highlight-selection-bar stays intact
+    await page.setViewportSize({ width: 390, height: 844 });
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await expect(selectionBar).toBeVisible();
+
+    await tocToggle.click();
+    await expect(bottomSheet).toBeVisible();
+    await expect(tocPanel).toBeVisible();
+
+    // 1st Escape: closes #reader-bottom-sheet and #toc-panel; #highlight-selection-bar remains intact
+    await page.keyboard.press('Escape');
+    await expect(bottomSheet).toBeHidden();
+    await expect(tocPanel).toBeHidden();
+    await expect(tocToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(tocToggle).toBeFocused();
+    await expect(selectionBar).toBeVisible();
+    await expect(selectionBar).toContainText('Call me Ishmael.');
+
+    // 2nd Escape: dismisses #highlight-selection-bar now that no sheet or panel is open
+    await page.keyboard.press('Escape');
+    await expect(selectionBar).toBeHidden();
+
+    expect(pageErrors).toEqual([]);
+  });
 });
