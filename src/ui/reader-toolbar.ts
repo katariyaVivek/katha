@@ -646,7 +646,52 @@ export function createReaderToolbar(
   const getVisibleMenuItems = (): HTMLButtonElement[] =>
     allMenuItems.filter((item) => !isElementEffectivelyHidden(item));
 
+  const isInsideContainer = (container: HTMLElement, el: HTMLElement | null): boolean =>
+    Boolean(el && (el === container || (typeof container.contains === 'function' && container.contains(el))));
+
+  const isManagedControlVisible = (el: HTMLElement): boolean => {
+    if (el.hidden || (el as HTMLButtonElement).disabled) {
+      return false;
+    }
+    const inActions = isInsideContainer(actionsGroup, el);
+    const inFloating = !floatingBar.hidden && isInsideContainer(floatingBar, el);
+    if (!inActions && !inFloating) {
+      return false;
+    }
+    if (isInsideContainer(moreMenu, el) && moreMenu.hidden) {
+      return false;
+    }
+    return true;
+  };
+
   const syncNarrowCollapse = (): void => {
+    const activeEl =
+      typeof document !== 'undefined' && document.activeElement instanceof Object
+        ? (document.activeElement as HTMLElement)
+        : null;
+    const wasFocusedInManagedControls = Boolean(
+      activeEl && (isInsideContainer(actionsGroup, activeEl) || isInsideContainer(floatingBar, activeEl)),
+    );
+
+    const restoreFocusAfterSync = (): void => {
+      if (!wasFocusedInManagedControls || !activeEl) {
+        return;
+      }
+      if (isManagedControlVisible(activeEl)) {
+        if (mobileMode && floatingBarButtons.includes(activeEl as HTMLButtonElement)) {
+          syncFloatingBarRovingTabIndex(activeEl as HTMLButtonElement);
+        }
+        if (typeof document === 'undefined' || document.activeElement !== activeEl) {
+          activeEl.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (mobileMode) {
+        syncFloatingBarRovingTabIndex(moreMenuButton);
+      }
+      moreMenuButton.focus({ preventScroll: true });
+    };
+
     floatingBar.hidden = !mobileMode;
 
     if (mobileMode) {
@@ -688,6 +733,7 @@ export function createReaderToolbar(
       menuAudioControlsItem.hidden = !readAloudActive;
       overflowSeparator.hidden = false;
       syncFloatingBarRovingTabIndex();
+      restoreFocusAfterSync();
       return;
     }
 
@@ -744,6 +790,7 @@ export function createReaderToolbar(
     menuNotesItem.hidden = !narrowMode;
     overflowSeparator.hidden = !narrowMode;
     syncFloatingBarRovingTabIndex();
+    restoreFocusAfterSync();
   };
 
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
