@@ -838,4 +838,225 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('recovers bounded null turns (1-turn parity, 2-turn alternation, >2-turn intervening mention only) with strict prefix invariance', () => {
+    const segments = [
+      'Clara Vance and Julian Novak stood on the quiet pier. Clara Vance held the lantern while Julian Novak checked the tide.\n\n',
+      '"Did the ferry leave?" asked Clara Vance.\n\n',
+      '"Ten minutes ago," replied Julian Novak.\n\n',
+      '"Step aside," said the man in the hat.\n\n',
+      '"Then we wait for the morning boat."\n\n',
+      '"Mind the rope," said the woman in the cloak.\n\n',
+      '"Watch the fog," said the boy in the cap.\n\n',
+      '"We should shelter inside the boathouse."\n\n',
+      '"Hold fast," said the girl in the shawl.\n\n',
+      '"Stay back," said the gentleman with the cane.\n\n',
+      '"Keep quiet," said the lady with the bag.\n\n',
+      '"The lantern is nearly out."\n\n',
+      '"Wait a moment," said the fellow with the bell.\n\n',
+      '"Don\'t move," said the lad with the lamp.\n\n',
+      '"Listen," said the maiden who waited.\n\n',
+      'The heavy rain fell on the roof near Clara Vance.\n\n"I hear the bell now."\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(15);
+    // Q0: Clara, Q1: Julian -> activePair = [Clara, Julian], lastSpeaker = Julian
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('julian novak')).toBe(true);
+    // Q2: blocked demographic -> null (consecutiveNullTurns = 1)
+    expect(fullResult.quotations[2]!.characterId).toBeNull();
+    // Q3: consecutiveNullTurns === 1 -> recovers parity-aligned lastSpeaker (Julian Novak) with low confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(fullResult.quotations[3]!.confidence).toBe('low');
+    // Q4 & Q5: two consecutive null turns (consecutiveNullTurns = 2)
+    expect(fullResult.quotations[4]!.characterId).toBeNull();
+    expect(fullResult.quotations[5]!.characterId).toBeNull();
+    // Q6: consecutiveNullTurns === 2 -> alternates back to partner Clara Vance with low confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[6]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[6]!.confidence).toBe('low');
+    // Q7, Q8, Q9: three consecutive null turns (consecutiveNullTurns = 3 > 2)
+    expect(fullResult.quotations[7]!.characterId).toBeNull();
+    expect(fullResult.quotations[8]!.characterId).toBeNull();
+    expect(fullResult.quotations[9]!.characterId).toBeNull();
+    // Q10: >2 consecutive null turns with no intervening mention -> abstains instead of parity guessing
+    expect(fullResult.quotations[10]!.characterId).toBeNull();
+    // Q11..Q13: more null turns, then unique intervening narrative mention Clara Vance before Q14
+    expect(allNamesOf(fullById.get(fullResult.quotations[14]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[14]!.confidence).toBe('low');
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('ranks Step 6c multi-candidate narrative mentions by recency and prefers unique intervening mentions with low confidence', () => {
+    const segments = [
+      'Clara Vance, Julian Novak, and Captain Orlov waited on the pier. Clara Vance checked the compass while Julian Novak watched the harbor and Captain Orlov inspected the ropes.\n\n',
+      '"The tide is turning," said Clara Vance.\n\n',
+      '"We can launch in five minutes."\n\n',
+      'CHAPTER II\n\n',
+      'Clara Vance, Julian Novak, and Captain Orlov entered the cabin. Clara Vance lit the stove while Captain Orlov locked the hatch and Julian Novak sat down.\n\n',
+      '"Is the lantern filled?" asked Clara Vance.\n\n',
+      'Captain Orlov stood by the doorway.\n\n',
+      '"Filled to the brim."\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(4);
+    // Scene 1 Q1: Step 6c has recentOthers.size > 1 (Julian Novak, Captain Orlov); picks most recent (Captain Orlov) with low confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('captain orlov')).toBe(true);
+    expect(fullResult.quotations[1]!.confidence).toBe('low');
+    // Scene 2 Q3: unique intervening mention (Captain Orlov) between Q2 and Q3 beats earlier Julian Novak
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('captain orlov')).toBe(true);
+    expect(fullResult.quotations[3]!.confidence).toBe('low');
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('bridges 451 to 1200 character mid-scene gaps using lastAddressee, intervening narrative mentions, and non-bootstrap activePair', () => {
+    const filler500 =
+      'The harbor fog drifted slowly across the wooden pilings while the distant bell buoy rang out over the dark water. ' +
+      'A cold breeze rattled the iron chains along the seawall and sent ripples across the sheltered basin where the fishing boats lay moored. ' +
+      'High above the headland, the lighthouse beam swept through the mist in steady silent intervals, illuminating the wet slate roofs of the town ' +
+      'and the narrow stone steps climbing toward the quiet upper terrace where no lamps were burning yet.';
+
+    const segments = [
+      'Clara Vance and Julian Novak stood on the pier. Clara Vance checked the chart while Julian Novak held the brass lamp.\n\n',
+      '"Watch the tide, Julian," said Clara Vance.\n\n',
+      `${filler500}\n\n`,
+      '"It is already rising."\n\n',
+      `${filler500}\n\n`,
+      '"Then we must weigh anchor soon."\n\n',
+      `${filler500} Inspector Hale appeared at the end of the pier and Inspector Hale waved a lantern.\n\n`,
+      '"Wait for the dispatch!"\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(4);
+    // Q1 (after >450-char beat): recovered via lastAddressee (Julian Novak)
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(fullResult.quotations[1]!.confidence).toBe('low');
+    // Q2 (after >450-char beat <=900 chars, no intervening mention): recovered via non-bootstrap activePair alternation (Clara Vance)
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[2]!.confidence).toBe('low');
+    // Q3 (after >450-char beat with intervening Inspector Hale): recovered via intervening narrative mention (Inspector Hale)
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('inspector hale')).toBe(true);
+    expect(fullResult.quotations[3]!.confidence).toBe('low');
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('recovers scene-opening untagged quotes from causal pre-quote sceneParticipants with 300-char priority and vocative exclusion', () => {
+    const padding350 =
+      'The rain fell steadily upon the slate roofs and ran in bright streams down the narrow cobbles of the quay. ' +
+      'Along the stone wall, the iron rings glistened under the dim streetlamp while the tide crept higher against the mossy steps ' +
+      'and the harbor bell tolled once through the mist beyond the breakwater.';
+
+    const segments = [
+      'Clara Vance and Julian Novak met in the hall. Clara Vance set down the ledger while Julian Novak folded the map.\n\n',
+      'CHAPTER II\n\n',
+      `Clara Vance walked past the archway. ${padding350} Julian Novak stepped onto the porch.\n\n`,
+      '"The carriage has arrived."\n\n',
+      'CHAPTER III\n\n',
+      'Clara Vance waited by the window and Julian Novak stood near the fireplace.\n\n',
+      '"Julian, close the shutters."\n\n',
+      'CHAPTER IV\n\n',
+      '"Who is at the gate?"\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(3);
+    // Chapter II: Julian Novak is within 300 chars of quote, prioritized over earlier Clara Vance
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(fullResult.quotations[0]!.confidence).toBe('low');
+    // Chapter III: Julian Novak is in vocativeSet, so scene-opening fallback picks Clara Vance
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[1]!.confidence).toBe('low');
+    // Chapter IV: no mentions after CHAPTER IV -> abstains cleanly
+    expect(fullResult.quotations[2]!.characterId).toBeNull();
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('recovers blocked same-paragraph continuations from intervening mentions, pronoun cues, and vocative activePair fallback', () => {
+    const segments = [
+      'Miss Clara Vance and Mr. Julian Novak stood in the study. Miss Clara Vance held the telegram while Mr. Julian Novak watched the door. Inspector Hale waited outside and Inspector Hale checked his watch.\n\n',
+      '"Check the seal," said Miss Clara Vance. The envelope beside Inspector Hale had a red mark. "It is broken."\n\n',
+      '"Look closer," said Miss Clara Vance. He frowned. "The wax is cracked."\n\n',
+      '"Keep calm," said Miss Clara Vance.\n\n',
+      '"We have time," replied Mr. Julian Novak. "Julian, we have none."\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(7);
+    // Paragraph 1: intervening promoted character Inspector Hale blocks retaining Clara Vance -> Inspector Hale
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('inspector hale')).toBe(true);
+    expect(fullResult.quotations[1]!.confidence).toBe('low');
+    // Paragraph 2: preBeatPronoun "He" conflicts with female Clara Vance -> resolves via resolveThirdPersonPronoun excluding Clara Vance
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(fullResult.quotations[3]!.characterId).not.toBeNull();
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('miss clara vance')).toBe(false);
+    expect(fullResult.quotations[3]!.confidence).toBe('low');
+    // Paragraph 4: vocative "Julian" blocks retaining Julian Novak -> falls back to activePair partner Miss Clara Vance
+    expect(allNamesOf(fullById.get(fullResult.quotations[5]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[6]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(fullResult.quotations[6]!.confidence).toBe('low');
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });
