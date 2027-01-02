@@ -20,6 +20,13 @@ export const STRICT_EPUB_CSP =
 const INTERNAL_KATHA_ATTR_PREFIX = 'data-katha-';
 const INLINE_STYLE_MARKER_ATTR = 'data-katha-style';
 
+/**
+ * Maximum element nesting depth retained by `sanitizeDomTree`.
+ * High enough that legitimate EPUB 2/3 books never lose structure, while bounding
+ * ingress and downstream reader DOM traversals against stack overflow.
+ */
+export const MAX_SANITIZE_DOM_DEPTH = 256;
+
 const FORBIDDEN_ELEMENTS: ReadonlySet<string> = new Set([
   'script',
   'noscript',
@@ -1723,6 +1730,7 @@ interface SanitizeDomOptions {
   readonly preserveInlineStyleMarkers?: ReadonlySet<string>;
   readonly recordedInlineStyleMarkers?: Set<string>;
   readonly inlineStyleCounter?: { value: number };
+  readonly maxDepth?: number;
 }
 
 /**
@@ -1780,15 +1788,22 @@ function sanitizeSvgDataUri(rawValue: string, createdBlobUrls: string[]): string
     return null;
   }
 
-  sanitizeDomTree(svgDoc, {
-    isSvg: true,
-    isHtml: false,
-    createdBlobUrls,
-    allowSvgDataUri: false,
-  });
+  try {
+    sanitizeDomTree(svgDoc, {
+      isSvg: true,
+      isHtml: false,
+      createdBlobUrls,
+      allowSvgDataUri: false,
+    });
 
-  const serialized = new XMLSerializer().serializeToString(svgDoc);
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+    const serialized = new XMLSerializer().serializeToString(svgDoc);
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+  } catch (err) {
+    if (err instanceof RangeError) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
@@ -1812,15 +1827,27 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
 
   const inlineStyleRules: string[] = [];
   const inlineStyleCounter = options.inlineStyleCounter ?? { value: 0 };
+  const maxDepth = Math.max(1, options.maxDepth ?? MAX_SANITIZE_DOM_DEPTH);
 
-  const walk = (element: Element, insideSvg: boolean): void => {
+  const stack: Array<{ element: Element; insideSvg: boolean; depth: number }> = [
+    { element: root, insideSvg: options.isSvg, depth: 1 },
+  ];
+
+  while (stack.length > 0) {
+    const { element, insideSvg, depth } = stack.pop()!;
+
+    if (depth > maxDepth) {
+      element.parentNode?.removeChild(element);
+      continue;
+    }
+
     const localName = element.localName.toLowerCase();
     const isNowInsideSvg = insideSvg || localName === 'svg';
 
     // Remove forbidden elements outright
     if (FORBIDDEN_ELEMENTS.has(localName)) {
       element.parentNode?.removeChild(element);
-      return;
+      continue;
     }
 
     // Remove <meta http-equiv="refresh"> and any pre-existing CSP meta tags
@@ -1828,7 +1855,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
       const httpEquiv = (element.getAttribute('http-equiv') ?? '').trim().toLowerCase();
       if (httpEquiv === 'refresh' || httpEquiv === 'content-security-policy') {
         element.parentNode?.removeChild(element);
-        return;
+        continue;
       }
     }
 
@@ -1840,7 +1867,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         element.getAttribute('xlink:href');
       if (hrefAttr !== null && isUnsafeUri(hrefAttr)) {
         element.parentNode?.removeChild(element);
-        return;
+        continue;
       }
     }
 
@@ -1853,7 +1880,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         .filter((token) => token.length > 0);
       if (relTokens.length === 0 || relTokens.some((token) => !ALLOWED_LINK_RELS.has(token))) {
         element.parentNode?.removeChild(element);
-        return;
+        continue;
       }
     }
 
@@ -1868,7 +1895,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
 
       if (cleanedCss.trim().length === 0) {
         parent?.removeChild(element);
-        return;
+        continue;
       }
 
       if (options.isSvg && !options.externalStyleLinks) {
@@ -1877,7 +1904,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
           parent.insertBefore(inlineStyle, element);
           parent.removeChild(element);
         }
-        return;
+        continue;
       }
 
       const blobUrl = createCssBlobUrl(cleanedCss, options.createdBlobUrls);
@@ -1894,7 +1921,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         parent.insertBefore(link, element);
         parent.removeChild(element);
       }
-      return;
+      continue;
     }
 
     // Sanitize attributes (snapshot first so removals never skip subsequent attributes)
@@ -2018,7 +2045,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
     // Remove <link> elements whose href is missing, empty, or was stripped
     if (localName === 'link' && (removedLinkHref || !hasSafeLinkHref)) {
       element.parentNode?.removeChild(element);
-      return;
+      continue;
     }
 
     // Strip any processing instructions and comments nested inside elements
@@ -2033,14 +2060,20 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
       }
     }
 
-    // Recurse over element children (snapshot first)
+    // Enforce maximum DOM depth: strip element children beyond maxDepth so output trees stay bounded
     const children = Array.from(element.children);
-    for (const child of children) {
-      walk(child, isNowInsideSvg);
+    if (depth >= maxDepth) {
+      for (const child of children) {
+        element.removeChild(child);
+      }
+      continue;
     }
-  };
 
-  walk(root, options.isSvg);
+    // Push children in reverse order so the stack traverses in exact pre-order document order
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push({ element: children[i]!, insideSvg: isNowInsideSvg, depth: depth + 1 });
+    }
+  }
 
   if (options.externalStyleLinks) {
     if (inlineStyleRules.length > 0) {
@@ -2176,19 +2209,21 @@ function collectActiveLinkHrefs(doc: Document): Set<string> {
   const root = doc.documentElement;
   if (!root) return hrefs;
 
-  const visit = (element: Element): void => {
+  const stack: Element[] = [root];
+  while (stack.length > 0) {
+    const element = stack.pop()!;
     if (element.localName.toLowerCase() === 'link') {
       const href = element.getAttribute('href');
       if (href) {
         hrefs.add(href);
       }
     }
-    for (const child of Array.from(element.children)) {
-      visit(child);
+    const children = element.children;
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push(children[i]!);
     }
-  };
+  }
 
-  visit(root);
   return hrefs;
 }
 
@@ -2203,43 +2238,50 @@ function sanitizeHtmlDocument(
   let currentMarkup = markup;
   let previousSerialized: string | null = null;
 
-  for (let pass = 0; pass < MAX_HTML_SANITIZE_PASSES; pass++) {
-    const doc = parser.parseFromString(currentMarkup, 'text/html');
-    if (!doc.documentElement) {
-      break;
-    }
-
-    const passBlobUrls: string[] = [];
-    sanitizeDomTree(doc, {
-      isSvg: false,
-      isHtml: true,
-      createdBlobUrls: passBlobUrls,
-      ...(pass > 0 ? { preserveInlineStyleMarkers: new Set(generatedInlineStyleMarkers) } : {}),
-      recordedInlineStyleMarkers: generatedInlineStyleMarkers,
-      inlineStyleCounter,
-    });
-    allPassBlobUrls.push(...passBlobUrls);
-    injectPerDocumentCsp(doc);
-
-    const serialized = `<!doctype html>\n${doc.documentElement.outerHTML}`;
-    if (previousSerialized !== null && serialized === previousSerialized) {
-      const activeHrefs = collectActiveLinkHrefs(doc);
-      for (const url of allPassBlobUrls) {
-        if (activeHrefs.has(url)) {
-          createdBlobUrls.push(url);
-        } else {
-          revokeObjectUrlSafely(url);
-        }
+  try {
+    for (let pass = 0; pass < MAX_HTML_SANITIZE_PASSES; pass++) {
+      const doc = parser.parseFromString(currentMarkup, 'text/html');
+      if (!doc.documentElement) {
+        break;
       }
-      return {
-        content: serialized,
-        mediaType: 'text/html',
-        createdBlobUrls,
-      };
-    }
 
-    previousSerialized = serialized;
-    currentMarkup = serialized;
+      const passBlobUrls: string[] = [];
+      sanitizeDomTree(doc, {
+        isSvg: false,
+        isHtml: true,
+        createdBlobUrls: passBlobUrls,
+        ...(pass > 0 ? { preserveInlineStyleMarkers: new Set(generatedInlineStyleMarkers) } : {}),
+        recordedInlineStyleMarkers: generatedInlineStyleMarkers,
+        inlineStyleCounter,
+      });
+      allPassBlobUrls.push(...passBlobUrls);
+      injectPerDocumentCsp(doc);
+
+      const serialized = `<!doctype html>\n${doc.documentElement.outerHTML}`;
+      if (previousSerialized !== null && serialized === previousSerialized) {
+        const activeHrefs = collectActiveLinkHrefs(doc);
+        for (const url of allPassBlobUrls) {
+          if (activeHrefs.has(url)) {
+            createdBlobUrls.push(url);
+          } else {
+            revokeObjectUrlSafely(url);
+          }
+        }
+        return {
+          content: serialized,
+          mediaType: 'text/html',
+          createdBlobUrls,
+        };
+      }
+
+      previousSerialized = serialized;
+      currentMarkup = serialized;
+    }
+  } catch (err) {
+    for (const url of allPassBlobUrls) {
+      revokeObjectUrlSafely(url);
+    }
+    throw err;
   }
 
   for (const url of allPassBlobUrls) {
@@ -2268,56 +2310,79 @@ export function sanitizeMarkupDocument(
   const normalizedType = mediaType.split(';')[0]?.trim().toLowerCase() || 'application/xhtml+xml';
   const parser = new DOMParser();
   const createdBlobUrls: string[] = [];
+  const wrappedRootMaxDepth = Math.max(1, MAX_SANITIZE_DOM_DEPTH - 2);
 
-  if (normalizedType === 'image/svg+xml') {
-    const doc = parser.parseFromString(markup, 'image/svg+xml');
-    if (doc.querySelector('parsererror') || !doc.documentElement) {
-      return {
-        content: createMinimalXhtmlFallback(),
-        mediaType: 'application/xhtml+xml',
-        createdBlobUrls,
-      };
-    }
+  try {
+    if (normalizedType === 'image/svg+xml') {
+      const doc = parser.parseFromString(markup, 'image/svg+xml');
+      if (doc.querySelector('parsererror') || !doc.documentElement) {
+        return {
+          content: createMinimalXhtmlFallback(),
+          mediaType: 'application/xhtml+xml',
+          createdBlobUrls,
+        };
+      }
 
-    if (options?.wrapSvgInXhtml) {
-      const styleLinks: Element[] = [];
-      sanitizeDomTree(doc, { isSvg: true, isHtml: false, createdBlobUrls, externalStyleLinks: styleLinks });
-      wrapDocumentRootInXhtml(doc, { isSvg: true, styleLinks, createdBlobUrls });
+      if (options?.wrapSvgInXhtml) {
+        const styleLinks: Element[] = [];
+        sanitizeDomTree(doc, {
+          isSvg: true,
+          isHtml: false,
+          createdBlobUrls,
+          externalStyleLinks: styleLinks,
+          maxDepth: wrappedRootMaxDepth,
+        });
+        wrapDocumentRootInXhtml(doc, { isSvg: true, styleLinks, createdBlobUrls });
+        return {
+          content: new XMLSerializer().serializeToString(doc),
+          mediaType: 'application/xhtml+xml',
+          createdBlobUrls,
+        };
+      }
+
+      sanitizeDomTree(doc, { isSvg: true, isHtml: false, createdBlobUrls });
       return {
         content: new XMLSerializer().serializeToString(doc),
-        mediaType: 'application/xhtml+xml',
+        mediaType: 'image/svg+xml',
         createdBlobUrls,
       };
     }
 
-    sanitizeDomTree(doc, { isSvg: true, isHtml: false, createdBlobUrls });
-    return {
-      content: new XMLSerializer().serializeToString(doc),
-      mediaType: 'image/svg+xml',
-      createdBlobUrls,
-    };
-  }
-
-  if (normalizedType === 'text/html') {
-    return sanitizeHtmlDocument(parser, markup, createdBlobUrls);
-  }
-
-  if (normalizedType === 'application/xhtml+xml') {
-    const xmlDoc = parser.parseFromString(markup, 'application/xhtml+xml');
-    const parserError = xmlDoc.querySelector('parsererror');
-    if (parserError || !xmlDoc.documentElement) {
-      const detail = (parserError?.textContent ?? '').trim();
-      throw new MalformedXhtmlError(detail);
-    }
-    if (!xmlDoc.documentElement.namespaceURI) {
+    if (normalizedType === 'text/html') {
       return sanitizeHtmlDocument(parser, markup, createdBlobUrls);
     }
 
-    if (!isXhtmlHtmlRoot(xmlDoc.documentElement)) {
-      const rootIsSvg = xmlDoc.documentElement.localName.toLowerCase() === 'svg';
-      const styleLinks: Element[] = [];
-      sanitizeDomTree(xmlDoc, { isSvg: rootIsSvg, isHtml: false, createdBlobUrls, externalStyleLinks: styleLinks });
-      wrapDocumentRootInXhtml(xmlDoc, { isSvg: rootIsSvg, styleLinks, createdBlobUrls });
+    if (normalizedType === 'application/xhtml+xml') {
+      const xmlDoc = parser.parseFromString(markup, 'application/xhtml+xml');
+      const parserError = xmlDoc.querySelector('parsererror');
+      if (parserError || !xmlDoc.documentElement) {
+        const detail = (parserError?.textContent ?? '').trim();
+        throw new MalformedXhtmlError(detail);
+      }
+      if (!xmlDoc.documentElement.namespaceURI) {
+        return sanitizeHtmlDocument(parser, markup, createdBlobUrls);
+      }
+
+      if (!isXhtmlHtmlRoot(xmlDoc.documentElement)) {
+        const rootIsSvg = xmlDoc.documentElement.localName.toLowerCase() === 'svg';
+        const styleLinks: Element[] = [];
+        sanitizeDomTree(xmlDoc, {
+          isSvg: rootIsSvg,
+          isHtml: false,
+          createdBlobUrls,
+          externalStyleLinks: styleLinks,
+          maxDepth: wrappedRootMaxDepth,
+        });
+        wrapDocumentRootInXhtml(xmlDoc, { isSvg: rootIsSvg, styleLinks, createdBlobUrls });
+        return {
+          content: new XMLSerializer().serializeToString(xmlDoc),
+          mediaType: 'application/xhtml+xml',
+          createdBlobUrls,
+        };
+      }
+
+      sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
+      injectPerDocumentCsp(xmlDoc);
       return {
         content: new XMLSerializer().serializeToString(xmlDoc),
         mediaType: 'application/xhtml+xml',
@@ -2325,41 +2390,51 @@ export function sanitizeMarkupDocument(
       };
     }
 
-    sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
-    injectPerDocumentCsp(xmlDoc);
+    // All other XML-family MIME types (application/xml, text/xml, application/mathml+xml, *+xml):
+    // parse as XML, sanitize via DOM, coerce non-HTML roots into an XHTML wrapper with <head> CSP.
+    const xmlDoc = parser.parseFromString(markup, 'application/xml');
+    if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement) {
+      return {
+        content: createMinimalXhtmlFallback(),
+        mediaType: 'application/xhtml+xml',
+        createdBlobUrls,
+      };
+    }
+
+    if (isXhtmlHtmlRoot(xmlDoc.documentElement)) {
+      sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
+      injectPerDocumentCsp(xmlDoc);
+    } else {
+      const rootIsSvg = xmlDoc.documentElement.localName.toLowerCase() === 'svg';
+      const styleLinks: Element[] = [];
+      sanitizeDomTree(xmlDoc, {
+        isSvg: rootIsSvg,
+        isHtml: false,
+        createdBlobUrls,
+        externalStyleLinks: styleLinks,
+        maxDepth: wrappedRootMaxDepth,
+      });
+      wrapDocumentRootInXhtml(xmlDoc, { isSvg: rootIsSvg, styleLinks, createdBlobUrls });
+    }
+
     return {
       content: new XMLSerializer().serializeToString(xmlDoc),
       mediaType: 'application/xhtml+xml',
       createdBlobUrls,
     };
+  } catch (err) {
+    if (err instanceof RangeError) {
+      for (const url of createdBlobUrls) {
+        revokeObjectUrlSafely(url);
+      }
+      return {
+        content: createMinimalXhtmlFallback(),
+        mediaType: 'application/xhtml+xml',
+        createdBlobUrls: [],
+      };
+    }
+    throw err;
   }
-
-  // All other XML-family MIME types (application/xml, text/xml, application/mathml+xml, *+xml):
-  // parse as XML, sanitize via DOM, coerce non-HTML roots into an XHTML wrapper with <head> CSP.
-  const xmlDoc = parser.parseFromString(markup, 'application/xml');
-  if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement) {
-    return {
-      content: createMinimalXhtmlFallback(),
-      mediaType: 'application/xhtml+xml',
-      createdBlobUrls,
-    };
-  }
-
-  if (isXhtmlHtmlRoot(xmlDoc.documentElement)) {
-    sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
-    injectPerDocumentCsp(xmlDoc);
-  } else {
-    const rootIsSvg = xmlDoc.documentElement.localName.toLowerCase() === 'svg';
-    const styleLinks: Element[] = [];
-    sanitizeDomTree(xmlDoc, { isSvg: rootIsSvg, isHtml: false, createdBlobUrls, externalStyleLinks: styleLinks });
-    wrapDocumentRootInXhtml(xmlDoc, { isSvg: rootIsSvg, styleLinks, createdBlobUrls });
-  }
-
-  return {
-    content: new XMLSerializer().serializeToString(xmlDoc),
-    mediaType: 'application/xhtml+xml',
-    createdBlobUrls,
-  };
 }
 
 interface TransformLoadDetail {

@@ -52,7 +52,19 @@ class TestElement {
   }
 
   get textContent(): string {
-    return this.childNodes.map((n) => n.textContent).join('');
+    const parts: string[] = [];
+    const stack: Array<TestElement | TestTextNode> = [this];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      if (current instanceof TestTextNode) {
+        parts.push(current.nodeValue);
+      } else {
+        for (let i = current.childNodes.length - 1; i >= 0; i--) {
+          stack.push(current.childNodes[i]!);
+        }
+      }
+    }
+    return parts.join('');
   }
 
   append(...nodes: Array<TestElement | TestTextNode | string>): this {
@@ -81,15 +93,19 @@ class TestElement {
 
   getElementsByTagNameNS(ns: string, localName: string): TestElement[] {
     const out: TestElement[] = [];
-    const visit = (el: TestElement): void => {
-      for (const child of el.children) {
-        if ((ns === '*' || child.namespaceURI === ns) && (localName === '*' || child.localName === localName)) {
-          out.push(child);
-        }
-        visit(child);
+    const stack: TestElement[] = [];
+    for (let i = this.children.length - 1; i >= 0; i--) {
+      stack.push(this.children[i]!);
+    }
+    while (stack.length > 0) {
+      const child = stack.pop()!;
+      if ((ns === '*' || child.namespaceURI === ns) && (localName === '*' || child.localName === localName)) {
+        out.push(child);
       }
-    };
-    visit(this);
+      for (let i = child.children.length - 1; i >= 0; i--) {
+        stack.push(child.children[i]!);
+      }
+    }
     return out;
   }
 
@@ -243,6 +259,45 @@ describe('parseNav accessible label extraction and normalizeTocTree fallbacks', 
 
     const { toc } = parseNav(doc, (href) => `EPUB/${href}`);
     expect(toc?.map((item) => item.label)).toEqual(['Chapter One — Introduction', 'Part 1 Part 2']);
+  });
+
+  it('handles 15,000 nested <span> elements inside a depth-1 NAV anchor without RangeError and respects bounded limits', () => {
+    const buildDeepSpans = (depth: number, leaf: TestElement | string): TestElement => {
+      const outer = el('span');
+      let current = outer;
+      for (let i = 1; i < depth; i++) {
+        const next = el('span');
+        current.append(next);
+        current = next;
+      }
+      current.append(leaf);
+      return outer;
+    };
+
+    const deepTextAnchor = el('a', { href: 'deep-text.xhtml' }, [buildDeepSpans(15_000, 'Deep Label')]);
+    const deepImgAnchor = el('a', { href: 'deep-img.xhtml', title: 'Fallback Anchor Title' }, [
+      buildDeepSpans(15_000, el('img', { src: 'icon.png', alt: 'Unreachable Deep Alt' })),
+    ]);
+    const mediaPlusDeepSiblingAnchor = el('a', { href: 'mixed-deep.xhtml' }, [
+      el('img', { src: 'badge.png', alt: 'Shallow Badge' }),
+      buildDeepSpans(15_000, 'Too Deep Text'),
+    ]);
+
+    const doc = createNavDocument([
+      el('li', {}, [deepTextAnchor]),
+      el('li', {}, [deepImgAnchor]),
+      el('li', {}, [mediaPlusDeepSiblingAnchor]),
+    ]);
+
+    const { toc } = parseNav(doc, (href) => `EPUB/${href}`);
+    expect(toc).toHaveLength(3);
+    expect(toc?.[0]?.label).toBe('Deep Label');
+    // Image at depth 15,000 is beyond NAV_LIMITS.maxDepth (16), so hasNavMediaDescendant returns false
+    // and label falls back cleanly to anchor title
+    expect(toc?.[1]?.label).toBe('Fallback Anchor Title');
+    // Shallow <img> triggers collectNavNodeText, which extracts 'Shallow Badge' and stops descending
+    // into the 15,000-deep sibling chain at maxDepth without throwing RangeError
+    expect(toc?.[2]?.label).toBe('Shallow Badge');
   });
 });
 

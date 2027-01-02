@@ -6,6 +6,7 @@ import {
   attachSecurityTransforms,
   isUnsafeUri,
   MalformedXhtmlError,
+  MAX_SANITIZE_DOM_DEPTH,
   parseAllowedExternalAnchorUri,
   sanitizeCss,
   sanitizeMarkupDocument,
@@ -3703,5 +3704,258 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
         `${relative(process.cwd(), file)} must not import directly from foliate-js vendor directory`,
       ).not.toMatch(/vendor\/foliate-js|foliate-adapter/);
     }
+  });
+});
+
+function buildDeepFakeChain(
+  tagName: string,
+  depth: number,
+  options: { namespaceURI?: string | null; leafElement?: FakeElement } = {},
+): FakeElement {
+  const elemOpts = options.namespaceURI !== undefined ? { namespaceURI: options.namespaceURI } : {};
+  const root = new FakeElement(tagName, {}, elemOpts);
+  let current = root;
+  for (let i = 1; i < depth; i++) {
+    const next = new FakeElement(tagName, {}, elemOpts);
+    current.appendChild(next);
+    current = next;
+  }
+  if (options.leafElement) {
+    current.appendChild(options.leafElement);
+  }
+  return root;
+}
+
+function measureFakeElementDepth(root: FakeElement): number {
+  let maxDepth = 0;
+  const stack: Array<{ el: FakeElement; depth: number }> = [{ el: root, depth: 1 }];
+  while (stack.length > 0) {
+    const { el, depth } = stack.pop()!;
+    if (depth > maxDepth) maxDepth = depth;
+    for (let i = el.children.length - 1; i >= 0; i--) {
+      stack.push({ el: el.children[i]!, depth: depth + 1 });
+    }
+  }
+  return maxDepth;
+}
+
+describe('ingress DOM depth cap, iterative traversal, and RangeError guards', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('sanitizes 15,000-level nested XHTML without RangeError and caps emitted DOM depth to MAX_SANITIZE_DOM_DEPTH', () => {
+    let lastDoc: FakeDocument | null = null;
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const head = new FakeElement('head');
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('h1', {}, { textContent: 'Chapter 1' }));
+          const leafTrap = new FakeElement('script', {}, { textContent: 'window.__pwned = true' });
+          const deepChain = buildDeepFakeChain('div', 15_000, { leafElement: leafTrap });
+          body.appendChild(deepChain);
+          const root = new FakeElement('html');
+          root.appendChild(head);
+          root.appendChild(body);
+          lastDoc = new FakeDocument(root, head);
+          return lastDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    expect(result.mediaType).toBe('application/xhtml+xml');
+    expect(result.content).toContain('Chapter 1');
+    expect(result.content).toContain(STRICT_EPUB_CSP);
+    expect(result.content).not.toContain('<script');
+    expect(lastDoc).not.toBeNull();
+    expect(measureFakeElementDepth(lastDoc!.documentElement)).toBeLessThanOrEqual(MAX_SANITIZE_DOM_DEPTH);
+    expect(measureFakeElementDepth(lastDoc!.documentElement)).toBe(MAX_SANITIZE_DOM_DEPTH);
+  });
+
+  it('sanitizes 15,000-level nested text/html without RangeError, converges, and caps depth', () => {
+    let passCount = 0;
+    let lastDoc: FakeDocument | null = null;
+    let cachedSerialized = '';
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(markup: string): FakeDocument {
+          passCount += 1;
+          if (passCount === 1) {
+            const head = new FakeElement('head');
+            const body = new FakeElement('body');
+            body.appendChild(new FakeElement('p', { onclick: 'alert(1)' }, { textContent: 'Hello' }));
+            const deepChain = buildDeepFakeChain('div', 15_000, {
+              leafElement: new FakeElement('img', { src: 'https://evil.example/deep.png', onerror: 'alert(2)' }),
+            });
+            body.appendChild(deepChain);
+            const root = new FakeElement('html');
+            root.appendChild(head);
+            root.appendChild(body);
+            lastDoc = new FakeDocument(root, head);
+            return lastDoc;
+          }
+          // Pass 2+: return a fresh shallow tree representing re-parsed bounded markup
+          const head = new FakeElement('head');
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', {}, { textContent: 'Hello' }));
+          body.appendChild(buildDeepFakeChain('div', MAX_SANITIZE_DOM_DEPTH - 2));
+          const root = new FakeElement('html');
+          root.appendChild(head);
+          root.appendChild(body);
+          cachedSerialized = markup;
+          lastDoc = new FakeDocument(root, head);
+          return lastDoc;
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html><body></body></html>', 'text/html');
+    expect(result.mediaType).toBe('text/html');
+    expect(result.content).toContain('Hello');
+    expect(result.content).not.toContain('onclick');
+    expect(result.content).not.toContain('evil.example');
+    expect(cachedSerialized).toContain('Content-Security-Policy');
+    expect(lastDoc).not.toBeNull();
+    expect(measureFakeElementDepth(lastDoc!.documentElement)).toBeLessThanOrEqual(MAX_SANITIZE_DOM_DEPTH);
+  });
+
+  it('sanitizes 15,000-level nested SVG (standalone and wrapped in XHTML) without RangeError and caps depth', () => {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    let lastDoc: FakeDocument | null = null;
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const svgRoot = new FakeElement('svg', { viewBox: '0 0 100 100' }, { namespaceURI: svgNs });
+          const deepG = buildDeepFakeChain('g', 15_000, {
+            namespaceURI: svgNs,
+            leafElement: new FakeElement('script', {}, { namespaceURI: svgNs, textContent: 'alert(1)' }),
+          });
+          svgRoot.appendChild(deepG);
+          lastDoc = new FakeDocument(svgRoot, null);
+          return lastDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const standalone = sanitizeMarkupDocument('<svg/>', 'image/svg+xml');
+    expect(standalone.mediaType).toBe('image/svg+xml');
+    expect(standalone.content).not.toContain('<script');
+    expect(measureFakeElementDepth(lastDoc!.documentElement)).toBe(MAX_SANITIZE_DOM_DEPTH);
+
+    const wrapped = sanitizeMarkupDocument('<svg/>', 'image/svg+xml', { wrapSvgInXhtml: true });
+    expect(wrapped.mediaType).toBe('application/xhtml+xml');
+    expect(wrapped.content).toContain(STRICT_EPUB_CSP);
+    expect(wrapped.content).not.toContain('<script');
+    expect(measureFakeElementDepth(lastDoc!.documentElement)).toBeLessThanOrEqual(MAX_SANITIZE_DOM_DEPTH);
+  });
+
+  it('preserves exact pre-order document order for inline styles and <style> elements under iterative traversal', () => {
+    const createdCssBlobs: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const blob = obj as Blob;
+      createdCssBlobs.push(blob.type);
+      return `blob:order-${createdCssBlobs.length}`;
+    });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const head = new FakeElement('head');
+          const style1 = new FakeElement('style', {}, { textContent: 'body { color: red; }' });
+          head.appendChild(style1);
+          const body = new FakeElement('body');
+          const first = new FakeElement('div', { style: 'color: green;' });
+          const nested = new FakeElement('span', { style: 'font-weight: bold;' }, { textContent: 'Nested' });
+          first.appendChild(nested);
+          const second = new FakeElement('p', { style: 'font-style: italic;' }, { textContent: 'Second' });
+          body.appendChild(first);
+          body.appendChild(second);
+          const root = new FakeElement('html');
+          root.appendChild(head);
+          root.appendChild(body);
+          return new FakeDocument(root, head);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    createSpy.mockRestore();
+
+    // Markers must be assigned in exact pre-order DFS: first (s0) -> nested (s1) -> second (s2)
+    expect(result.content).toContain('<div data-katha-style="s0"><span data-katha-style="s1">Nested</span></div>');
+    expect(result.content).toContain('<p data-katha-style="s2">Second</p>');
+    expect(result.createdBlobUrls).toEqual(['blob:order-1', 'blob:order-2']);
+  });
+
+  it('catches unexpected RangeError during parsing or serialization, revokes allocated blob URLs, and returns safe fallback', () => {
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:range-error-test');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const head = new FakeElement('head');
+          head.appendChild(new FakeElement('style', {}, { textContent: 'p { color: blue; }' }));
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', {}, { textContent: 'Text' }));
+          const root = new FakeElement('html');
+          root.appendChild(head);
+          root.appendChild(body);
+          return new FakeDocument(root, head);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(): string {
+          throw new RangeError('Maximum call stack size exceeded');
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+
+    expect(result.mediaType).toBe('application/xhtml+xml');
+    expect(result.content).toContain(STRICT_EPUB_CSP);
+    expect(result.createdBlobUrls).toEqual([]);
+    expect(revokedUrls).toEqual(['blob:range-error-test']);
   });
 });

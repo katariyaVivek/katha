@@ -851,11 +851,29 @@ const getMetadata = opf => {
     return { metadata, rendition, media }
 }
 
-const hasNavMediaDescendant = el => {
+const NAV_LIMITS = {
+    maxNodes: 2_000,
+    maxDepth: 16,
+}
+
+const hasNavMediaDescendant = (el, maxDepth = NAV_LIMITS.maxDepth, maxNodes = NAV_LIMITS.maxNodes) => {
     if (!el?.children) return false
-    for (const child of el.children) {
-        const tag = (child.localName ?? child.tagName ?? '').toLowerCase()
-        if (tag === 'img' || tag === 'svg' || hasNavMediaDescendant(child)) return true
+    const stack = [{ node: el, depth: 0 }]
+    let visited = 0
+    while (stack.length > 0 && visited < maxNodes) {
+        const { node, depth } = stack.pop()
+        const children = node?.children
+        if (!children || children.length === 0 || depth >= maxDepth) continue
+        for (let i = children.length - 1; i >= 0; i--) {
+            visited += 1
+            if (visited > maxNodes) return false
+            const child = children[i]
+            const tag = (child.localName ?? child.tagName ?? '').toLowerCase()
+            if (tag === 'img' || tag === 'svg') return true
+            if (depth + 1 < maxDepth) {
+                stack.push({ node: child, depth: depth + 1 })
+            }
+        }
     }
     return false
 }
@@ -869,44 +887,52 @@ const getSvgAccessibleLabel = svg => {
         || getElementText(svg)
 }
 
-const collectNavNodeText = (node, parts) => {
-    const children = node.childNodes
-    if (!children || children.length === 0) {
-        if (node.textContent) parts.push(node.textContent)
-        return
-    }
-    for (const child of children) {
-        if (child.nodeType === 3) {
-            parts.push(child.nodeValue ?? child.textContent ?? '')
-        } else if (child.nodeType === 1) {
-            const tag = (child.localName ?? child.tagName ?? '').toLowerCase()
-            if (tag === 'img') {
-                const imgLabel = normalizeWhitespace(child.getAttribute('alt'))
-                    || normalizeWhitespace(child.getAttribute('title'))
-                if (imgLabel) parts.push(' ', imgLabel, ' ')
-            } else if (tag === 'svg') {
-                const svgLabel = getSvgAccessibleLabel(child)
-                if (svgLabel) parts.push(' ', svgLabel, ' ')
-            } else {
-                collectNavNodeText(child, parts)
+const collectNavNodeText = (root, parts, maxDepth = NAV_LIMITS.maxDepth, maxNodes = NAV_LIMITS.maxNodes) => {
+    const stack = [{ node: root, depth: 0 }]
+    let visited = 0
+    while (stack.length > 0 && visited < maxNodes) {
+        const { node, depth } = stack.pop()
+        if (depth > 0) {
+            if (node.nodeType === 3) {
+                visited += 1
+                parts.push(node.nodeValue ?? node.textContent ?? '')
+                continue
             }
+            if (node.nodeType !== 1) continue
+            visited += 1
+            const tag = (node.localName ?? node.tagName ?? '').toLowerCase()
+            if (tag === 'img') {
+                const imgLabel = normalizeWhitespace(node.getAttribute('alt'))
+                    || normalizeWhitespace(node.getAttribute('title'))
+                if (imgLabel) parts.push(' ', imgLabel, ' ')
+                continue
+            }
+            if (tag === 'svg') {
+                const svgLabel = getSvgAccessibleLabel(node)
+                if (svgLabel) parts.push(' ', svgLabel, ' ')
+                continue
+            }
+        }
+        const children = node.childNodes
+        if (!children || children.length === 0) {
+            if (node.textContent) parts.push(node.textContent)
+            continue
+        }
+        if (depth >= maxDepth) continue
+        for (let i = children.length - 1; i >= 0; i--) {
+            stack.push({ node: children[i], depth: depth + 1 })
         }
     }
 }
 
-const getNavLabel = $a => {
+const getNavLabel = ($a, maxDepth = NAV_LIMITS.maxDepth, maxNodes = NAV_LIMITS.maxNodes) => {
     if (!$a) return ''
-    if (!hasNavMediaDescendant($a)) {
+    if (!hasNavMediaDescendant($a, maxDepth, maxNodes)) {
         return getElementText($a) || normalizeWhitespace($a.getAttribute('title'))
     }
     const parts = []
-    collectNavNodeText($a, parts)
+    collectNavNodeText($a, parts, maxDepth, maxNodes)
     return normalizeWhitespace(parts.join('')) || normalizeWhitespace($a.getAttribute('title'))
-}
-
-const NAV_LIMITS = {
-    maxNodes: 2_000,
-    maxDepth: 16,
 }
 
 export const parseNav = (doc, resolve = f => f, limits = NAV_LIMITS) => {
@@ -923,7 +949,7 @@ export const parseNav = (doc, resolve = f => f, limits = NAV_LIMITS) => {
             const $a = $($li, 'a') ?? $($li, 'span')
             const $olChild = $($li, 'ol')
             const href = resolveHref($a?.getAttribute('href'))
-            const label = getNavLabel($a)
+            const label = getNavLabel($a, maxDepth, maxNodes)
             const subitems = depth < maxDepth && state.count < maxNodes
                 ? parseOL($olChild, false, depth + 1, state)
                 : null
