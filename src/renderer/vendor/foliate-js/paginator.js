@@ -661,9 +661,12 @@ export class Paginator extends HTMLElement {
         this.#footer = this.#root.getElementById('footer')
 
         this.#observer.observe(this.#container)
-        this.#container.addEventListener('scroll', () => this.dispatchEvent(new CustomEvent('scroll', {
-            detail: { userInitiated: this.#pendingScrollTarget !== null },
-        })))
+        this.#container.addEventListener('scroll', () => {
+            this.#clearDeferredAfterScroll()
+            this.dispatchEvent(new CustomEvent('scroll', {
+                detail: { userInitiated: this.#pendingScrollTarget !== null },
+            }))
+        })
         this.#container.addEventListener('scroll', debounce(() => {
             if (this.scrolled) {
                 this.#pendingScrollTarget = null
@@ -1063,7 +1066,13 @@ export class Paginator extends HTMLElement {
             const indexAtSchedule = this.#index
             this.#deferredAfterScrollTimer = setTimeout(() => {
                 this.#deferredAfterScrollTimer = null
-                if (this.#view !== viewAtSchedule || this.#index !== indexAtSchedule || !this.#view?.loaded) {
+                if (
+                    this.#view !== viewAtSchedule ||
+                    this.#index !== indexAtSchedule ||
+                    !this.#view?.loaded ||
+                    this.#pendingScrollTarget !== null ||
+                    this.#pendingReadAloudScrollTarget !== null
+                ) {
                     return
                 }
                 const didScroll = element[scrollProp] !== 0
@@ -1080,7 +1089,13 @@ export class Paginator extends HTMLElement {
                 const indexAtSchedule = this.#index
                 this.#deferredAfterScrollTimer = setTimeout(() => {
                     this.#deferredAfterScrollTimer = null
-                    if (this.#view !== viewAtSchedule || this.#index !== indexAtSchedule || !this.#view?.loaded) {
+                    if (
+                        this.#view !== viewAtSchedule ||
+                        this.#index !== indexAtSchedule ||
+                        !this.#view?.loaded ||
+                        this.#pendingScrollTarget !== null ||
+                        this.#pendingReadAloudScrollTarget !== null
+                    ) {
                         return
                     }
                     const { size } = this
@@ -1176,6 +1191,7 @@ export class Paginator extends HTMLElement {
         const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
         const behavior = instant || reducedMotion ? 'instant' : 'smooth'
 
+        this.#clearDeferredAfterScroll()
         this.#justAnchored = false
         this.#pendingScrollTarget = null
         this.#pendingReadAloudScrollTarget = target !== element[prop] ? target : null
@@ -1459,6 +1475,7 @@ export class Paginator extends HTMLElement {
                 : Math.min(0, Math.max(-maxScroll, next))
         }
 
+        this.#clearDeferredAfterScroll()
         this.#justAnchored = false
         this.#pendingScrollTarget = target !== element[prop] ? target : null
         this.#pendingReadAloudScrollTarget = null
