@@ -612,4 +612,38 @@ describe('sentence-anchor', () => {
       );
     }
   });
+
+  it('handles start-of-block fast path and single-pass computeSectionCharacterOffset edge cases', () => {
+    expect(findSentenceStartOffset('   First sentence. Second sentence.', 0, 'en')).toBe(3);
+    expect(findSentenceStartOffset('   First sentence. Second sentence.', 2, 'en')).toBe(3);
+    expect(findSentenceStartOffset('   First sentence. Second sentence.', 3, 'en')).toBe(3);
+    expect(findSentenceStartOffset('   ', 0, 'en')).toBe(3);
+    expect(findSentenceStartOffset('', 0, 'en')).toBe(0);
+
+    let leadingWs!: FakeNode;
+    let bodyText!: FakeNode;
+    let trailingWs!: FakeNode;
+    let pEl!: FakeNode;
+    let detachedText!: FakeNode;
+    const doc = createFakeDom((el, text) => {
+      detachedText = text('Detached');
+      return el('body', [
+        (leadingWs = text('   ')),
+        (pEl = el('p', [(bodyText = text('Hello world')), (trailingWs = text('   '))])),
+      ]);
+    });
+
+    // Anchor in leading whitespace -> 0
+    expect(computeSectionCharacterOffset(doc as unknown as Document, leadingWs as unknown as Node, 2)).toBe(0);
+    // Anchor at start of first non-whitespace text -> 0
+    expect(computeSectionCharacterOffset(doc as unknown as Document, bodyText as unknown as Node, 0)).toBe(0);
+    // Anchor in middle of text -> exact offset
+    expect(computeSectionCharacterOffset(doc as unknown as Document, bodyText as unknown as Node, 6)).toBe(6);
+    // Anchor inside trailing whitespace -> clamped to trimmed length ("Hello world".length === 11)
+    expect(computeSectionCharacterOffset(doc as unknown as Document, trailingWs as unknown as Node, 3)).toBe(11);
+    // Element-node anchor after first child -> 11
+    expect(computeSectionCharacterOffset(doc as unknown as Document, pEl as unknown as Node, 1)).toBe(11);
+    // Detached node not in root -> 0
+    expect(computeSectionCharacterOffset(doc as unknown as Document, detachedText as unknown as Node, 2)).toBe(0);
+  });
 });

@@ -4192,7 +4192,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
       // Persist the EPUB to IndexedDB off the first-page critical path
       const saveTask = (async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await new Promise<void>((resolve) => {
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => setTimeout(resolve, 0));
+          } else {
+            setTimeout(resolve, 0);
+          }
+        });
         let savedId: string | null = null;
         let storageWarning: string | null = null;
         try {

@@ -1,5 +1,20 @@
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+const yieldMacrotask = () => new Promise(resolve => {
+    if (typeof MessageChannel === 'function') {
+        const ch = new MessageChannel()
+        ch.port1.onmessage = () => {
+            ch.port1.close()
+            ch.port2.close()
+            resolve()
+        }
+        ch.port2.postMessage(null)
+        return
+    }
+    if (typeof setTimeout === 'function') setTimeout(resolve, 0)
+    else resolve()
+})
+
 const debounce = (f, wait, immediate) => {
     let timeout
     return (...args) => {
@@ -279,14 +294,12 @@ class View {
                 this.#iframe.style.display = 'block'
                 const { vertical, rtl } = getDirection(doc)
                 const background = getBackground(doc)
-                this.#iframe.style.display = 'none'
 
                 this.#vertical = vertical
                 this.#rtl = rtl
 
                 this.#contentRange.selectNodeContents(doc.body)
                 const layout = beforeRender?.({ vertical, rtl, background })
-                this.#iframe.style.display = 'block'
                 this.#loaded = true
                 this.render(layout)
                 this.#observer.observe(doc.body)
@@ -304,13 +317,14 @@ class View {
         })
     }
     render(layout) {
-        if (!layout) return
+        if (!layout) return false
         const doc = this.document
-        if (!this.#loaded || !doc?.documentElement || !doc.body) return
+        if (!this.#loaded || !doc?.documentElement || !doc.body) return false
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
         if (this.#column) this.columnize(layout)
         else this.scrolled(layout)
+        return true
     }
     #setLeadingBlankColumn(enabled) {
         const doc = this.document
@@ -403,9 +417,16 @@ class View {
         const vertical = this.#vertical
         const doc = this.document
         if (!doc?.body || !doc.defaultView) return
-        for (const el of doc.body.querySelectorAll('img, svg, video')) {
-            // preserve max size if they are already set
+        const elements = doc.body.querySelectorAll('img, svg, video')
+        if (elements.length === 0) return
+        // Read all computed styles before mutating inline styles to avoid per-element forced reflows.
+        const measured = []
+        for (const el of elements) {
             const { maxHeight, maxWidth } = doc.defaultView.getComputedStyle(el)
+            measured.push({ el, maxHeight, maxWidth })
+        }
+        for (const { el, maxHeight, maxWidth } of measured) {
+            // preserve max size if they are already set
             setStylesImportant(el, {
                 'max-height': vertical
                     ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight : '100%')
@@ -500,13 +521,16 @@ export class Paginator extends HTMLElement {
         'max-inline-size', 'max-block-size', 'max-column-count',
     ]
     #root = this.attachShadow({ mode: 'closed' })
-    #observer = new ResizeObserver(() => this.render())
+    #observer = new ResizeObserver(() => this.render(false))
     #top
     #background
     #container
     #header
     #footer
     #view
+    #loadingView = null
+    #lastRenderKey = null
+    #deferredAfterScrollTimer = null
     #vertical = false
     #rtl = false
     #margin = 0
@@ -719,6 +743,7 @@ export class Paginator extends HTMLElement {
         this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
     }
     attributeChangedCallback(name, _, value) {
+        this.#lastRenderKey = null
         switch (name) {
             case 'flow':
                 this.#pendingScrollTarget = null
@@ -765,17 +790,25 @@ export class Paginator extends HTMLElement {
         this.#transformTarget?.addEventListener('data', this.#transformListener)
     }
     #createView() {
+        this.#lastRenderKey = null
         if (this.#view) {
             this.#view.destroy()
             this.#container.removeChild(this.#view.element)
         }
-        this.#view = new View({
+        const view = new View({
             container: this,
-            onExpand: () => this.#scrollToAnchor(this.#anchor),
+            onExpand: () => {
+                if (this.#loadingView === view) return
+                this.#scrollToAnchor(this.#anchor)
+            },
         })
+        this.#view = view
         this.#view.setTitle(this.#frameTitle)
         this.#container.append(this.#view.element)
         return this.#view
+    }
+    #computeRenderKey(width, height, vertical, rtl) {
+        return `${width}:${height}:${vertical ? 1 : 0}:${rtl ? 1 : 0}:${this.#index}:${this.getAttribute('flow') ?? ''}:${this.getAttribute('gap') ?? ''}:${this.getAttribute('margin') ?? ''}:${this.getAttribute('max-inline-size') ?? ''}:${this.getAttribute('max-column-count') ?? ''}`
     }
     #beforeRender({ vertical, rtl, background }) {
         this.#vertical = vertical
@@ -788,6 +821,7 @@ export class Paginator extends HTMLElement {
         this.#background.style.background = background
 
         const { width, height } = this.#container.getBoundingClientRect()
+        this.#lastRenderKey = this.#computeRenderKey(width, height, vertical, effectiveRtl)
         const size = vertical ? height : width
 
         const style = getComputedStyle(this.#top)
@@ -867,15 +901,22 @@ export class Paginator extends HTMLElement {
 
         return { height, width, margin, gap, columnWidth, alignXCenter, pageSpread, divisor }
     }
-    render() {
+    render(force = true) {
         if (!this.#view?.loaded) return
         const doc = this.#view.document
         if (!doc?.documentElement || !doc.body) return
-        this.#view.render(this.#beforeRender({
+        if (!force) {
+            const { width, height } = this.#container.getBoundingClientRect()
+            const effectiveRtl = this.#rtl || (!this.#vertical && this.bookDir === 'rtl')
+            if (this.#computeRenderKey(width, height, this.#vertical, effectiveRtl) === this.#lastRenderKey) {
+                return
+            }
+        }
+        const rendered = this.#view.render(this.#beforeRender({
             vertical: this.#vertical,
             rtl: this.#rtl,
         }))
-        this.#scrollToAnchor(this.#anchor)
+        if (!rendered) this.#scrollToAnchor(this.#anchor)
     }
     get scrolled() {
         return this.getAttribute('flow') === 'scrolled'
@@ -1006,15 +1047,54 @@ export class Paginator extends HTMLElement {
         const offset = this.#getRectMapper()(rect).left
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
+    #clearDeferredAfterScroll() {
+        if (this.#deferredAfterScrollTimer !== null) {
+            clearTimeout(this.#deferredAfterScrollTimer)
+            this.#deferredAfterScrollTimer = null
+        }
+    }
     async #scrollTo(offset, reason, smooth) {
+        this.#clearDeferredAfterScroll()
         this.#pendingReadAloudScrollTarget = null
         const element = this.#container
-        const { scrollProp, size } = this
+        const { scrollProp } = this
+        if (this.scrolled && reason === 'anchor' && offset === 0 && typeof setTimeout === 'function') {
+            const viewAtSchedule = this.#view
+            const indexAtSchedule = this.#index
+            this.#deferredAfterScrollTimer = setTimeout(() => {
+                this.#deferredAfterScrollTimer = null
+                if (this.#view !== viewAtSchedule || this.#index !== indexAtSchedule || !this.#view?.loaded) {
+                    return
+                }
+                const didScroll = element[scrollProp] !== 0
+                if (didScroll) element[scrollProp] = 0
+                const { size } = this
+                this.#scrollBounds = [0, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                this.#afterScroll(reason, didScroll)
+            }, 0)
+            return
+        }
         if (element[scrollProp] === offset) {
+            if (reason === 'anchor' && typeof setTimeout === 'function') {
+                const viewAtSchedule = this.#view
+                const indexAtSchedule = this.#index
+                this.#deferredAfterScrollTimer = setTimeout(() => {
+                    this.#deferredAfterScrollTimer = null
+                    if (this.#view !== viewAtSchedule || this.#index !== indexAtSchedule || !this.#view?.loaded) {
+                        return
+                    }
+                    const { size } = this
+                    this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                    this.#afterScroll(reason, false)
+                }, 0)
+                return
+            }
+            const { size } = this
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason, false)
             return
         }
+        const { size } = this
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
         if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
@@ -1122,7 +1202,7 @@ export class Paginator extends HTMLElement {
         }
         // if anchor is a fraction
         if (this.scrolled) {
-            await this.#scrollTo(anchor * this.viewSize, reason)
+            await this.#scrollTo(anchor === 0 ? 0 : anchor * this.viewSize, reason)
             return
         }
         const { pages } = this
@@ -1132,10 +1212,12 @@ export class Paginator extends HTMLElement {
         await this.#scrollToPage(newPage + 1, reason)
     }
     #getVisibleRange() {
-        if (this.scrolled) return getVisibleRange(this.#view.document,
+        const doc = this.#view.document
+        if (this.size <= 0) return makeRange(doc, doc.body, 0, 0)
+        if (this.scrolled) return getVisibleRange(doc,
             this.start + this.#margin, this.end - this.#margin, this.#getRectMapper())
         const size = this.#rtl ? -this.size : this.size
-        return getVisibleRange(this.#view.document,
+        return getVisibleRange(doc,
             this.start - size, this.end - size, this.#getRectMapper())
     }
     #afterScroll(reason, didScroll = true) {
@@ -1158,6 +1240,7 @@ export class Paginator extends HTMLElement {
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }
     async #display(promise) {
+        this.#clearDeferredAfterScroll()
         this.#pendingScrollTarget = null
         this.#pendingReadAloudScrollTarget = null
         const { index, src, anchor, onLoad, select } = await promise
@@ -1173,7 +1256,16 @@ export class Paginator extends HTMLElement {
                 onLoad?.({ doc, index })
             }
             const beforeRender = this.#beforeRender.bind(this)
-            await view.load(src, afterLoad, beforeRender)
+            this.#loadingView = view
+            try {
+                await view.load(src, afterLoad, beforeRender)
+            } finally {
+                if (this.#loadingView === view) this.#loadingView = null
+            }
+            // Yield to the event loop between iframe load/layout and overlayer/anchor relocation
+            // so initial chapter open does not combine both into a single >50ms task.
+            await yieldMacrotask()
+            if (this.#view !== view || !view.loaded) return
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index,
@@ -1381,6 +1473,7 @@ export class Paginator extends HTMLElement {
         this.#view.document.defaultView.focus()
     }
     destroy() {
+        this.#clearDeferredAfterScroll()
         this.#pendingReadAloudScrollTarget = null
         this.#observer.unobserve(this)
         this.#view?.destroy()
