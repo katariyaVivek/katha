@@ -1685,6 +1685,11 @@ main#app:focus-visible {
   display: none;
 }
 
+.ai-model-error {
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
 .ai-key-form {
   display: flex;
   flex-direction: column;
@@ -2081,6 +2086,24 @@ main#app:focus-visible {
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
   color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.search-status[hidden],
+.search-error[hidden] {
+  display: none;
+}
+
+.search-error {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  color: var(--error-fg);
+  background: var(--error-bg);
+  border: var(--border-width) solid var(--error-border);
+  border-radius: var(--radius-md);
   overflow-wrap: anywhere;
 }
 
@@ -3102,13 +3125,14 @@ main#app:focus-visible {
   line-height: var(--leading-snug);
   color: var(--fg);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-decoration-color: color-mix(in srgb, currentColor 70%, transparent);
   text-underline-offset: 0.2em;
   border-radius: var(--radius-md);
   overflow-wrap: anywhere;
 }
 
-.whos-who-appearance-link:hover {
+.whos-who-appearance-link:hover,
+:root[data-theme='high-contrast'] .whos-who-appearance-link {
   text-decoration-color: currentColor;
 }
 
@@ -5825,6 +5849,10 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     color: var(--accent-fg);
     background: var(--accent);
   }
+
+  .whos-who-appearance-link {
+    text-decoration-color: currentColor;
+  }
 }
 
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
@@ -6093,6 +6121,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .whos-who-appearance-link,
   .whos-who-relation-link {
     color: LinkText;
+    text-decoration-color: currentColor;
   }
   .whos-who-tab {
     color: ButtonText;
@@ -6177,6 +6206,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .ai-disclosure,
   .ai-saved-key-box,
   .ai-key-error,
+  .search-error,
   .whos-who-edit-error {
     background: Canvas;
     color: CanvasText;

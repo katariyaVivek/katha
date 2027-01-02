@@ -2219,6 +2219,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           editNameButton.addEventListener('click', () => {
+            if (!renameFormEl.hidden) {
+              resetRenameValidation();
+              renameFormEl.hidden = true;
+              editNameButton.setAttribute('aria-expanded', 'false');
+              editNameButton.focus();
+              return;
+            }
+            closeOpenEditForms();
             resetRenameValidation();
             renameInput.value = character.mainName;
             renameFormEl.hidden = false;
@@ -2367,6 +2375,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           editDescButton.addEventListener('click', () => {
+            if (!descFormEl.hidden) {
+              resetDescValidation();
+              descFormEl.hidden = true;
+              editDescButton.setAttribute('aria-expanded', 'false');
+              editDescButton.focus();
+              return;
+            }
+            closeOpenEditForms();
             resetDescValidation();
             descInput.value = character.descriptionSoFar ?? '';
             descFormEl.hidden = false;

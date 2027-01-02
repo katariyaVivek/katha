@@ -256,26 +256,44 @@ describe('createSearchPanel', () => {
     });
 
     const status = dom.elementsById.get('search-status')!;
+    const error = dom.elementsById.get('search-error')!;
     expect(status.attributes['role']).toBe('status');
     expect(status.attributes['aria-live']).toBe('polite');
+    expect(error.attributes['role']).toBe('alert');
+    expect(error.attributes['aria-live']).not.toBe('off');
+    expect(error.hidden).toBe(true);
 
     panel.setPoliteAnnouncementsSuppressed?.(true);
     expect(status.attributes['role']).toBe('status');
     expect(status.attributes['aria-live']).toBe('off');
+    expect(error.attributes['role']).toBe('alert');
+    expect(error.attributes['aria-live']).not.toBe('off');
 
     panel.setSearching('harbor');
+    expect(status.hidden).toBe(false);
     expect(status.textContent).toBe('Searching for "harbor"...');
     expect(status.attributes['aria-live']).toBe('off');
+    expect(error.hidden).toBe(true);
 
     panel.setResults({ query: 'harbor', matches: [], truncated: false });
+    expect(status.hidden).toBe(false);
     expect(status.textContent).toBe('No results for "harbor"');
     expect(status.attributes['aria-live']).toBe('off');
+    expect(error.hidden).toBe(true);
 
     panel.setError('Search failed');
-    expect(status.textContent).toBe('Search failed');
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe('Search failed');
+    expect(error.attributes['role']).toBe('alert');
+    expect(error.attributes['aria-live']).not.toBe('off');
+    expect(status.hidden).toBe(true);
+    expect(status.textContent).toBe('');
     expect(status.attributes['aria-live']).toBe('off');
 
     panel.clear();
+    expect(error.hidden).toBe(true);
+    expect(error.textContent).toBe('');
+    expect(status.hidden).toBe(false);
     expect(status.textContent).toBe('Enter a word or phrase to search');
     expect(status.attributes['aria-live']).toBe('off');
 

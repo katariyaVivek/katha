@@ -926,7 +926,7 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     const providerSelect = page.locator('#ai-provider-select');
     const modelSelect = page.locator('#ai-model-select');
     const modelInput = page.locator('#ai-model-input');
-    const modelStatus = page.locator('#ai-model-list-status');
+    const modelError = page.locator('#ai-model-list-error');
 
     // Google: save key -> dropdown fills from both pages -> pick gemini-2.5-pro-exp -> Test key uses it
     const googleKey = ['test', 'key', 'google-dd', '1111'].join('-');
@@ -953,13 +953,14 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
     expect(testKeyModelsSent.get('anthropic')).toBe('claude-opus-4-6');
 
-    // OpenAI: failure keeps defaults and announces politely, then Test key succeeds and populates dropdown
+    // OpenAI: failure keeps defaults and announces via role="alert", then Test key succeeds and populates dropdown
     openAiModelsShouldFail = true;
     await providerSelect.selectOption('openai');
     await page.locator('#ai-api-key-input').fill(['test', 'key', 'openai-dd', '3333'].join('-'));
     await page.getByRole('button', { name: 'Save key' }).click();
-    await expect(modelStatus).toBeVisible();
-    await expect(modelStatus).toHaveText(
+    await expect(modelError).toBeVisible();
+    await expect(modelError).toHaveAttribute('role', 'alert');
+    await expect(modelError).toHaveText(
       "Couldn't load the model list from OpenAI; showing Katha's defaults.",
     );
     await expect(modelSelect).toHaveValue(getTextAiProviderOption('openai').defaultModel);
@@ -968,6 +969,7 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     openAiModelsShouldFail = false;
     await page.locator('#ai-test-key').click();
     await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    await expect(modelError).toBeHidden();
     await expect(modelSelect.locator('option[value="gpt-4.1-nano"]')).toHaveCount(1);
     await expect(modelSelect.locator('option[value="text-embedding-3-large"]')).toHaveCount(0);
     await expect(modelSelect.locator('option[value="whisper-1"]')).toHaveCount(0);
