@@ -885,10 +885,12 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
 
     expect(contrastSection).toContain('color: #000000;');
     expect(contrastSection).toContain('background-color: #ffffff;');
-    expect(contrastSection).toContain('color: #0000ee !important;');
-    expect(contrastSection).toContain('color: #551a8b !important;');
-    expect(contrastSection).toContain('outline: 2px solid #000000 !important;');
-    expect(contrastSection).toContain('box-shadow: 0 0 0 2px #ffffff !important;');
+    expect(contrastSection).toContain(':where(a:any-link) {\n    color: #0000ee;');
+    expect(contrastSection).toContain(':where(a:visited) {\n    color: #551a8b;');
+    expect(contrastSection).not.toMatch(/^\s*a:any-link\s*\{/m);
+    expect(contrastSection).not.toMatch(/^\s*a:visited\s*\{/m);
+    expect(contrastSection).toContain('outline: 2px solid #000000;');
+    expect(contrastSection).toContain('box-shadow: 0 0 0 2px #ffffff;');
     expect(contrastSection).toContain('background-color: #ffea00 !important;');
 
     // forced-colors takes precedence over prefers-contrast: more

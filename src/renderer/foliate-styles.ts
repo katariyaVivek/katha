@@ -1036,16 +1036,16 @@ ${highlightRules}
     background-color: #ffffff;
     color: #000000;
   }
-  a:any-link {
-    color: #0000ee !important;
+  :where(a:any-link) {
+    color: #0000ee;
   }
-  a:visited {
-    color: #551a8b !important;
+  :where(a:visited) {
+    color: #551a8b;
   }
   :focus-visible {
-    outline: 2px solid #000000 !important;
+    outline: 2px solid #000000;
     outline-offset: 2px;
-    box-shadow: 0 0 0 2px #ffffff !important;
+    box-shadow: 0 0 0 2px #ffffff;
   }
 ${indentCssBlock(buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#000000', true), '  ')}
 ${prefersContrastHighlightRules}

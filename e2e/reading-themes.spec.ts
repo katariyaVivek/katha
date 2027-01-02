@@ -2063,7 +2063,7 @@ p { color: #666666; }`;
         },
         {
           name: 'OEBPS/page1.xhtml',
-          data: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Plate 1</title><meta name="viewport" content="width=600, height=800"/><style>a { color: #777777; }</style></head><body><h1>Plate 1</h1><p id="plate-text">Fixed plate text.</p><p><a id="plate-link" href="#plate-text">Plate link</a></p></body></html>`,
+          data: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Plate 1</title><meta name="viewport" content="width=600, height=800"/></head><body><h1>Plate 1</h1><p id="plate-text">Fixed plate text.</p><p><a id="plate-link" href="#plate-text">Plate link</a></p></body></html>`,
           method: ZIP_METHOD_DEFLATE,
         },
       ]);
