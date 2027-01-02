@@ -3339,17 +3339,28 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         }
       }
 
-      // 4b. For titles that commonly precede given names ("Miss Clara", "Lady Mara", "Sir Alden")
+      // 4b. For titles that commonly precede given names ("Miss Clara", "Lady Mara", "Sir Alden").
+      // Never let a female title ("Miss Vance", "Miss Mercer") absorb an untitled bare-surname
+      // cluster unless the word is a known given name or an established given name on that cluster.
       if (
         matched === null &&
         surnameMatches.length === 0 &&
         mention.singleWord !== null &&
         GIVEN_NAME_COMPATIBLE_TITLES.has(mention.title)
       ) {
+        const isFemaleTitleFor4b =
+          mention.titleGroup === 'female-married' ||
+          mention.titleGroup === 'female-unmarried' ||
+          mention.titleGroup === 'female-any';
         const givenMatches = clusters.filter(
           (c) =>
             isClusterCompatibleWithMention(c, mention) &&
-            (clusterHasGivenMatch(c, word) || clusterHasSingleWordMatch(c, word)),
+            (clusterHasGivenMatch(c, word) ||
+              (clusterHasSingleWordMatch(c, word) &&
+                (!isFemaleTitleFor4b ||
+                  isKnownGivenWord(word) ||
+                  c.givens.has(word) ||
+                  getEffectiveClusterGender(c) === 'female'))),
         );
         matched = pickBestCluster(givenMatches);
       }
@@ -3407,7 +3418,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       );
       matched = pickBestCluster(exactGivenMatches.length > 0 ? exactGivenMatches : givenMatches);
 
-      // 5b. Match by surname (e.g., "Novak" -> "Mr. Novak" / "Julian Novak")
+      // 5b. Match by surname (e.g., "Novak" -> "Mr. Novak" / "Julian Novak").
+      // Prefer non-female-titled surname holders; only fall back to a female-titled cluster
+      // when it is the sole promoted cluster holding that surname (never pick one female
+      // member out of a multi-member family sharing that surname).
       if (matched === null) {
         const surnameMatches = clusters.filter(
           (c) =>
@@ -3423,7 +3437,25 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             c.titleGroup !== 'female-any' &&
             !(hasMrSurnameHolder && getEffectiveClusterGender(c) === 'female'),
         );
-        matched = pickBestCluster(nonFemaleTitled.length > 0 ? nonFemaleTitled : surnameMatches);
+        if (nonFemaleTitled.length > 0) {
+          matched = pickBestCluster(nonFemaleTitled);
+        } else {
+          const promotedWithSurname = clusters.filter(
+            (c) => c.promoted && (c.surnames.has(word) || c.singleWords.has(word)),
+          );
+          let hasIncompatibleFamily = false;
+          for (let i = 0; i < promotedWithSurname.length && !hasIncompatibleFamily; i += 1) {
+            for (let j = i + 1; j < promotedWithSurname.length; j += 1) {
+              if (!areClustersCompatible(promotedWithSurname[i]!, promotedWithSurname[j]!)) {
+                hasIncompatibleFamily = true;
+                break;
+              }
+            }
+          }
+          if (!hasIncompatibleFamily) {
+            matched = pickBestCluster(surnameMatches);
+          }
+        }
       }
     }
 
