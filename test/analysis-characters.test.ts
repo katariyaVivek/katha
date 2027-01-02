@@ -2752,4 +2752,47 @@ describe('no-spoiler property for character discovery', () => {
       }
     }
   });
+
+  it('keeps an incoming male full name separate from surname-only Mr. <Surname> when Mrs. <Surname> already exists', () => {
+    const segments = [
+      'Mrs. Mercer welcomed the visitors at the gate and Mrs. Mercer called to Mr. Mercer beside the porch. ',
+      'Julian Mercer carried the luggage up the steps. ',
+      '"Bring the lantern," said Mr. Mercer. ',
+      '"Right away," replied Julian Mercer. ',
+      'Mrs. Mercer poured the tea and Julian Mercer opened the ledger. ',
+      // Positive control: without a Mrs. <Surname>, Mr. <Surname> + male full name still merge
+      'Across the square, Mr. Halstead waited by the clocktower. ',
+      'Arthur Halstead checked his watch and Mr. Halstead nodded.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+
+    const mrsMercer = fullResult.characters.find((c) => allNamesOf(c).has('mrs. mercer'));
+    const mrMercer = fullResult.characters.find((c) => allNamesOf(c).has('mr. mercer'));
+    const julianMercer = fullResult.characters.find((c) => allNamesOf(c).has('julian mercer'));
+    expect(mrsMercer).toBeDefined();
+    expect(mrMercer).toBeDefined();
+    expect(julianMercer).toBeDefined();
+    expect(new Set([mrsMercer!.id, mrMercer!.id, julianMercer!.id]).size).toBe(3);
+    expect(allNamesOf(mrMercer!).has('julian mercer')).toBe(false);
+    expect(allNamesOf(julianMercer!).has('mr. mercer')).toBe(false);
+    expect(fullResult.quotations.map((q) => q.speaker)).toEqual([
+      'Mr. Mercer',
+      'Julian Mercer',
+    ]);
+
+    const halstead = fullResult.characters.find((c) => allNamesOf(c).has('arthur halstead'));
+    expect(halstead).toBeDefined();
+    expect(allNamesOf(halstead!).has('mr. halstead')).toBe(true);
+
+    // Strict causal prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
 });
