@@ -157,10 +157,11 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     // Submitting blank key shows accessible alert linked via aria-describedby
     const aiKeyInput = page.locator('#ai-api-key-input');
     const aiKeyError = page.locator('#ai-key-error');
-    await expect(aiKeyInput).toHaveAttribute('aria-describedby', 'ai-disclosure-summary ai-key-error');
+    await expect(aiKeyInput).toHaveAttribute('aria-describedby', 'ai-key-error');
     await page.getByRole('button', { name: 'Save key' }).click();
     await expect(aiKeyError).toBeVisible();
     await expect(aiKeyInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(aiKeyInput).toHaveAttribute('aria-errormessage', 'ai-key-error');
 
     // Whitespace-only input keeps the validation error; typing a key clears it immediately
     await aiKeyInput.fill('   ');
@@ -1046,6 +1047,114 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
       opts.map((opt) => (opt as HTMLOptionElement).value),
     );
     expect(imgOptions).toContain('gpt-image-1.5');
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('announces validation errors first in AI settings aria-describedby and CDP AX description with correct a/an grammar', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await openSampleBookAndAiTab(page);
+
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const getFocusedAxNode = async (): Promise<{
+        name: string;
+        description: string;
+        role: string;
+      }> => {
+        const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as {
+          nodes: Array<{
+            ignored?: boolean;
+            role?: { value?: string };
+            name?: { value?: string };
+            description?: { value?: string };
+            properties?: Array<{ name: string; value?: { value?: unknown } }>;
+          }>;
+        };
+        const focused = nodes.find(
+          (node) =>
+            !node.ignored &&
+            node.role?.value !== 'RootWebArea' &&
+            node.properties?.some((prop) => prop.name === 'focused' && prop.value?.value === true),
+        );
+        expect(focused, 'Expected a focused node in the Chromium AX tree').toBeDefined();
+        return {
+          role: focused?.role?.value ?? '',
+          name: focused?.name?.value ?? '',
+          description: focused?.description?.value ?? '',
+        };
+      };
+
+      // 1. Toggle keeps the 70-word privacy disclosure; key input does not repeat it and has a clean description when valid
+      await expect(page.locator('#ai-enabled-toggle')).toHaveAttribute('aria-describedby', 'ai-disclosure-summary');
+      const aiKeyInput = page.locator('#ai-api-key-input');
+      const aiKeyError = page.locator('#ai-key-error');
+      await expect(aiKeyInput).toHaveAttribute('aria-describedby', 'ai-key-error');
+      await expect(aiKeyInput).not.toHaveAttribute('aria-errormessage', /.+/);
+
+      await aiKeyInput.focus();
+      const cleanKeyAx = await getFocusedAxNode();
+      expect(cleanKeyAx.name).toBe('Anthropic API key');
+      expect(cleanKeyAx.description).toBe('');
+      expect(cleanKeyAx.description).toBe(cleanKeyAx.description.trim());
+
+      // 2. Submitting blank Anthropic key announces "Enter an Anthropic API key before saving." first in AX description
+      await page.getByRole('button', { name: 'Save key' }).click();
+      await expect(aiKeyError).toBeVisible();
+      await expect(aiKeyError).toHaveText('Enter an Anthropic API key before saving.');
+      await expect(aiKeyInput).toBeFocused();
+      await expect(aiKeyInput).toHaveAttribute('aria-invalid', 'true');
+      await expect(aiKeyInput).toHaveAttribute('aria-errormessage', 'ai-key-error');
+
+      const invalidKeyAx = await getFocusedAxNode();
+      expect(invalidKeyAx.name).toBe('Anthropic API key');
+      expect(invalidKeyAx.description.startsWith('Enter an Anthropic API key before saving.')).toBe(true);
+      expect(invalidKeyAx.description).not.toContain('Before you save a key:');
+
+      // 3. Invalid local port 99999 puts the port validation error ahead of OLLAMA_ORIGINS setup help in AX description
+      await page.locator('#ai-provider-select').selectOption('local');
+      const localPortInput = page.locator('#ai-local-port');
+      const localPortError = page.locator('#ai-local-port-error');
+      await expect(localPortInput).toBeVisible();
+      await expect(localPortInput).toHaveAttribute('aria-describedby', 'ai-local-port-error ai-local-help');
+
+      await localPortInput.fill('99999');
+      await localPortInput.dispatchEvent('change');
+      await expect(localPortError).toBeVisible();
+      await expect(localPortError).toHaveText('Enter a port number between 1 and 65535.');
+      await expect(localPortInput).toHaveAttribute('aria-invalid', 'true');
+      await expect(localPortInput).toHaveAttribute('aria-errormessage', 'ai-local-port-error');
+
+      await localPortInput.focus();
+      const invalidPortAx = await getFocusedAxNode();
+      expect(invalidPortAx.name).toBe('Local port');
+      expect(invalidPortAx.description.startsWith('Enter a port number between 1 and 65535.')).toBe(true);
+      expect(invalidPortAx.description).toContain('OLLAMA_ORIGINS');
+
+      // 4. Illustrations key input also puts its error first without repeating the 70-word illustrations disclosure
+      await page.locator('#ai-illustrations-heading').click();
+      await expect(page.locator('#ai-illustrations-enabled-toggle')).toHaveAttribute(
+        'aria-describedby',
+        'ai-illustrations-disclosure',
+      );
+      const imgKeyInput = page.locator('#ai-illustrations-api-key-input');
+      const imgKeyError = page.locator('#ai-illustrations-key-error');
+      await expect(imgKeyInput).toHaveAttribute('aria-describedby', 'ai-illustrations-key-error');
+
+      await page.locator('#ai-illustrations-save-key').click();
+      await expect(imgKeyError).toBeVisible();
+      await expect(imgKeyInput).toBeFocused();
+      await expect(imgKeyInput).toHaveAttribute('aria-invalid', 'true');
+      await expect(imgKeyInput).toHaveAttribute('aria-errormessage', 'ai-illustrations-key-error');
+
+      const invalidImgKeyAx = await getFocusedAxNode();
+      expect(invalidImgKeyAx.description.startsWith('Enter an image provider API key before saving.')).toBe(true);
+      expect(invalidImgKeyAx.description).not.toContain('Before you save an illustration key:');
+    } finally {
+      await cdp.detach();
+    }
 
     offlineGuard.assertNoBlockedRequests();
   });
