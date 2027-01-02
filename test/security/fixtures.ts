@@ -2653,6 +2653,39 @@ export function createSvgDataUriRedosEpub(repeatCount = 4_000): Buffer {
   ]);
 }
 
+/**
+ * SEC-04 / SEC-03 fixture: hostile EPUB pairing a `../evil.txt` traversal entry with
+ * multi-megabyte valid DEFLATE payloads whose compression ratios stay well below
+ * `ARCHIVE_LIMITS.maxCompressionRatio` (~11:1). Used to verify that ZIP validation
+ * fails fast before inflating any entry when header checks record a fatal violation.
+ */
+export function createPathTraversalWithLargePayloadsEpub(
+  payloadCount = 4,
+  payloadBytes = 1024 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Archive with path traversal and large DEFLATE payloads.</p>');
+  const extraEntries: ZipEntryInput[] = [
+    { name: '../evil.txt', data: 'escaped root', method: ZIP_METHOD_DEFLATE },
+  ];
+  for (let idx = 0; idx < payloadCount; idx++) {
+    const payload = Buffer.alloc(payloadBytes);
+    let state = (0x12345678 ^ ((idx + 1) * 0x9e3779b1)) >>> 0;
+    for (let i = 0; i < payloadBytes; i += 64) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      payload[i] = state & 0xff;
+      if (i + 1 < payloadBytes) payload[i + 1] = (state >>> 8) & 0xff;
+      if (i + 2 < payloadBytes) payload[i + 2] = (state >>> 16) & 0xff;
+      if (i + 3 < payloadBytes) payload[i + 3] = (state >>> 24) & 0xff;
+    }
+    extraEntries.push({
+      name: `OEBPS/payload-${idx}.bin`,
+      data: payload,
+      method: ZIP_METHOD_DEFLATE,
+    });
+  }
+  return buildZipBuffer(buildMinimalEpubEntries(chapter, extraEntries));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -3210,5 +3243,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: '30 KB space-padded XML processing instruction and repeated-token srcset attribute targeting Loader.loadReplaced regex backtracking',
     expectArchiveValid: true,
     build: () => createLoaderSrcsetXmlPiRedosEpub(),
+  },
+  {
+    id: 'path-traversal-large-payloads',
+    invariantId: 'SEC-04',
+    threatCategory: 'Parent directory (../evil.txt) traversal paired with multi-megabyte valid DEFLATE payloads targeting wasted pre-rejection inflation',
+    expectArchiveValid: false,
+    build: () => createPathTraversalWithLargePayloadsEpub(),
   },
 ];

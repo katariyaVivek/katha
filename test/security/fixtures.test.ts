@@ -32,6 +32,7 @@ import {
   createOpfRefinesDagEpub,
   createOversizedSmilFragmentEpub,
   createPathTraversalEpub,
+  createPathTraversalWithLargePayloadsEpub,
   createRemoteResourceEpub,
   createRemoteSrcsetEpub,
   createSpoofedDataKathaAttrsEpub,
@@ -326,6 +327,12 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(loaderRedosChapter).toContain(`<?xml-stylesheet ${' '.repeat(100)}`);
     expect(loaderRedosChapter).toContain('data-href="styles.css"?>');
     expect(loaderRedosChapter).toContain(`srcset="${'a  '.repeat(10)}`);
+
+    const traversalLargeEpub = createPathTraversalWithLargePayloadsEpub();
+    expect(traversalLargeEpub.equals(createPathTraversalWithLargePayloadsEpub())).toBe(true);
+    const traversalLargeResult = validateZipArchive(traversalLargeEpub);
+    expect(traversalLargeResult.ok).toBe(false);
+    expect(traversalLargeResult.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {
