@@ -12,6 +12,7 @@ export interface SearchPanel {
   readonly root: HTMLElement;
   readonly input: HTMLInputElement;
   readonly status: HTMLElement;
+  readonly error: HTMLElement;
   readonly resultsList: HTMLOListElement;
   setHidden(hidden: boolean): void;
   focusInput(): void;
@@ -106,11 +107,18 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
   status.setAttribute('aria-atomic', 'true');
   status.textContent = IDLE_SEARCH_STATUS;
 
+  const error = document.createElement('p');
+  error.id = 'search-error';
+  error.className = 'search-error';
+  error.setAttribute('role', 'alert');
+  error.setAttribute('aria-atomic', 'true');
+  error.hidden = true;
+
   const resultsList = document.createElement('ol');
   resultsList.id = 'search-results';
   resultsList.className = 'search-results';
 
-  root.append(heading, form, status, resultsList);
+  root.append(heading, form, status, error, resultsList);
 
   const syncActiveButtons = (): void => {
     for (const button of renderedButtons) {
@@ -128,6 +136,11 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
     resultsList.replaceChildren();
   };
 
+  const clearError = (): void => {
+    error.textContent = '';
+    error.hidden = true;
+  };
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     callbacks.onSubmit(input.value);
@@ -136,6 +149,8 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
   clearButton.addEventListener('click', () => {
     input.value = '';
     resetResults();
+    clearError();
+    status.hidden = false;
     status.textContent = IDLE_SEARCH_STATUS;
     callbacks.onClear();
     input.focus();
@@ -145,6 +160,7 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
     root,
     input,
     status,
+    error,
     resultsList,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
@@ -158,10 +174,14 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
     setSearching(query: string): void {
       const trimmed = query.trim();
       resetResults();
+      clearError();
+      status.hidden = false;
       status.textContent = trimmed.length > 0 ? `Searching for "${trimmed}"...` : IDLE_SEARCH_STATUS;
     },
     setResults(result: SearchResult): void {
       resetResults();
+      clearError();
+      status.hidden = false;
       status.textContent = formatSearchStatus(result);
 
       const items: HTMLLIElement[] = [];
@@ -208,7 +228,10 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
     },
     setError(message: string): void {
       resetResults();
-      status.textContent = message;
+      status.textContent = '';
+      status.hidden = true;
+      error.textContent = message;
+      error.hidden = false;
     },
     setActiveMatch(cfi: string | null): void {
       activeCfi = cfi;
@@ -217,6 +240,8 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
     clear(): void {
       input.value = '';
       resetResults();
+      clearError();
+      status.hidden = false;
       status.textContent = IDLE_SEARCH_STATUS;
     },
     setPoliteAnnouncementsSuppressed(suppressed: boolean): void {
