@@ -2649,14 +2649,23 @@ export function createReaderView(
       toolbar.focusReadAloudControlsToggle?.();
       return;
     }
+    const isFocusInSelectionBar =
+      !selectionBar.hidden &&
+      !bottomSheet.isOpen() &&
+      (isTargetInsideSelectionBar(event.target) ||
+        isTargetInsideSelectionBar(typeof document !== 'undefined' ? document.activeElement : null));
+    if (
+      activeHighlightSelection !== null &&
+      event.key === 'Escape' &&
+      (isHighlightsOpen() || isFocusInSelectionBar)
+    ) {
+      event.preventDefault();
+      callbacks.onClearHighlightSelection?.();
+      return;
+    }
     if (whosWhoOpen && event.key === 'Escape') {
       event.preventDefault();
       setWhosWhoOpen(false, { restoreFocus: true });
-      return;
-    }
-    if (activeHighlightSelection !== null && event.key === 'Escape') {
-      event.preventDefault();
-      callbacks.onClearHighlightSelection?.();
       return;
     }
     if (notesOpen && event.key === 'Escape') {
@@ -2677,6 +2686,11 @@ export function createReaderView(
     if (tocOpen && event.key === 'Escape') {
       event.preventDefault();
       setTocOpen(false, { restoreFocus: true });
+      return;
+    }
+    if (activeHighlightSelection !== null && event.key === 'Escape') {
+      event.preventDefault();
+      callbacks.onClearHighlightSelection?.();
       return;
     }
     if (isChromeCurrentlyHidden() && event.key === 'Escape') {
