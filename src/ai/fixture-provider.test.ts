@@ -96,6 +96,64 @@ describe('RecordedFixtureAiProvider', () => {
     expect(JSON.stringify(prefixResult)).not.toContain('smuggler');
   });
 
+  it('hashes attribution confidence, addressee, and addresseeConfidence while preserving SAMPLE_PREFIX_REQUEST key', () => {
+    const baseKey = computeAiRequestKey(SAMPLE_PREFIX_REQUEST);
+    expect(baseKey).toBe('req-1d33897787061f93');
+
+    const withFirstAttr = (
+      overrides: Partial<AiStoryAnalysisRequest['ruleBasedAttributions'][number]>,
+    ): AiStoryAnalysisRequest => ({
+      ...SAMPLE_PREFIX_REQUEST,
+      ruleBasedAttributions: [
+        { ...SAMPLE_PREFIX_REQUEST.ruleBasedAttributions[0]!, ...overrides },
+        ...SAMPLE_PREFIX_REQUEST.ruleBasedAttributions.slice(1),
+      ],
+    });
+
+    const confLow = computeAiRequestKey(withFirstAttr({ confidence: 'low' }));
+    const confMedium = computeAiRequestKey(withFirstAttr({ confidence: 'medium' }));
+    const confHigh = computeAiRequestKey(withFirstAttr({ confidence: 'high' }));
+    expect(new Set([baseKey, confLow, confMedium, confHigh]).size).toBe(4);
+
+    const addresseeNull = computeAiRequestKey(withFirstAttr({ addressee: null }));
+    const addresseeClara = computeAiRequestKey(withFirstAttr({ addressee: 'Clara Vance' }));
+    const addresseeRowan = computeAiRequestKey(withFirstAttr({ addressee: 'Captain Rowan' }));
+    expect(new Set([baseKey, addresseeNull, addresseeClara, addresseeRowan]).size).toBe(4);
+
+    const addrConfLow = computeAiRequestKey(withFirstAttr({ addresseeConfidence: 'low' }));
+    const addrConfMedium = computeAiRequestKey(withFirstAttr({ addresseeConfidence: 'medium' }));
+    const addrConfHigh = computeAiRequestKey(withFirstAttr({ addresseeConfidence: 'high' }));
+    expect(new Set([baseKey, addrConfLow, addrConfMedium, addrConfHigh]).size).toBe(4);
+
+    const fullAttribution = withFirstAttr({
+      confidence: 'high',
+      addressee: 'Clara Vance',
+      addresseeCharacterId: 'char-clara',
+      addresseeConfidence: 'medium',
+    });
+    expect(computeAiRequestKey(fullAttribution)).toBe(computeAiRequestKey(fullAttribution));
+    expect(computeAiRequestKey(fullAttribution)).not.toBe(
+      computeAiRequestKey(
+        withFirstAttr({
+          confidence: 'medium',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium',
+        }),
+      ),
+    );
+    expect(computeAiRequestKey(fullAttribution)).not.toBe(
+      computeAiRequestKey(
+        withFirstAttr({
+          confidence: 'high',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'high',
+        }),
+      ),
+    );
+  });
+
   it('honors AbortSignal cancellation before returning a fixture', async () => {
     const provider = createFixtureAiProvider(SAMPLE_FIXTURES);
     const controller = new AbortController();
