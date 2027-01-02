@@ -1059,4 +1059,49 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('assigns low confidence to demographic fallback attributions and post-modified demographic role tags with strict prefix invariance', () => {
+    const segments = [
+      'Miss Clara Vance entered the quiet station and Miss Clara Vance checked the clock.\n\n',
+      '"The express is delayed," said the old gentleman.\n\n',
+      '"How long must we wait?" replied Miss Clara Vance.\n\n',
+      '"Twenty minutes at least," said the old gentleman.\n\n',
+      '"Thank you," answered Miss Clara Vance.\n\n',
+      '"Step back from the platform," warned the old gentleman.\n\n',
+      '"The doors are closing," called the old gentleman in the gray coat.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(6);
+    // Q0: unpromoted 1st mention of "the old gentleman" -> abstains (null)
+    expect(fullResult.quotations[0]!.characterId).toBeNull();
+    // Q1: explicit named speaker Miss Clara Vance -> high confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(fullResult.quotations[1]!.confidence).toBe('high');
+    // Q2: demographicFallbackCluster fallback path (L2941) -> low confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('the old gentleman')).toBe(true);
+    expect(fullResult.quotations[2]!.confidence).toBe('low');
+    // Q3: explicit named speaker Miss Clara Vance -> high confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(fullResult.quotations[3]!.confidence).toBe('high');
+    // Q4: preferPromotedDemographic path (activePair contains "the old gentleman") -> low confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[4]!.characterId!)!).has('the old gentleman')).toBe(true);
+    expect(fullResult.quotations[4]!.confidence).toBe('low');
+    // Q5: post-modified demographic role tag ("the old gentleman in the gray coat") -> low confidence
+    expect(allNamesOf(fullById.get(fullResult.quotations[5]!.characterId!)!).has('the old gentleman')).toBe(true);
+    expect(fullResult.quotations[5]!.confidence).toBe('low');
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });
