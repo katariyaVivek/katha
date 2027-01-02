@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.704452,
+    "value": 0.70464,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.700132,
+    "value": 0.700338,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -48,39 +48,39 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.39899,
+    "value": 0.400303,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.382589,
+    "value": 0.383515,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
-    "value": 0.521368,
+    "value": 0.525641,
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.507065,
+    "value": 0.508124,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.495209,
+    "value": 0.495984,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
-    "value": 0.585132,
+    "value": 0.587814,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.520027,
+    "value": 0.525126,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.52976,
+    "value": 0.534148,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
-    "value": 0.421053,
+    "value": 0.432638,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
@@ -120,7 +120,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
-    "value": 0.665514,
+    "value": 0.668971,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
@@ -148,7 +148,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.576454,
+    "value": 0.577889,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
@@ -156,7 +156,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheGambler": {
-    "value": 0.573664,
+    "value": 0.574967,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheInvisibleMan": {
