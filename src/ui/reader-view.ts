@@ -2614,7 +2614,6 @@ export function createReaderView(
     suppressRelocateAutoHideUntil = 0;
     suppressSessionRestoreAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     mobileChrome.resetForSession();
-    attachActiveRendererChromeListeners();
     const activeRendererEl =
       'firstElementChild' in viewport.root
         ? (viewport.root.firstElementChild as { render?: () => void } | null)
@@ -2622,6 +2621,7 @@ export function createReaderView(
     if (typeof activeRendererEl?.render === 'function') {
       activeRendererEl.render();
     }
+    attachActiveRendererChromeListeners();
     updateSectionControls(session, session.currentPosition());
     viewport.focus();
   };

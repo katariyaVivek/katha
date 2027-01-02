@@ -513,3 +513,225 @@ describe('Paginator scrolled read-aloud relocate tagging', () => {
     paginator.destroy();
   });
 });
+
+describe('Paginator open-book TBT & forced-reflow guards (patch #13)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    resizeCallbacks.length = 0;
+    mediaListeners.length = 0;
+    rafCallbacks.length = 0;
+    createdIframes.length = 0;
+    createdContainers.length = 0;
+  });
+
+  function buildDocWithImages(options?: {
+    readonly images?: Array<{ readonly el: InstanceType<typeof FakeElement> }>;
+    readonly onTreeWalker?: () => void;
+    readonly onImageStyleRead?: (el: unknown) => void;
+  }) {
+    const docElement = new FakeElement('html');
+    const bodyEl = new FakeElement('body');
+    const imageEls = (options?.images ?? []).map((item) => item.el);
+    bodyEl.querySelectorAll = () => imageEls;
+    const doc = {
+      documentElement: docElement,
+      body: bodyEl,
+      adoptedStyleSheets: [] as unknown[],
+      defaultView: {
+        getComputedStyle: (el: unknown) => {
+          if (imageEls.includes(el as InstanceType<typeof FakeElement>)) {
+            options?.onImageStyleRead?.(el);
+          }
+          return {
+            writingMode: 'horizontal-tb',
+            direction: 'ltr',
+            backgroundColor: 'rgb(255, 255, 255)',
+            backgroundImage: 'none',
+            background: 'rgb(255, 255, 255)',
+            maxHeight: 'none',
+            maxWidth: 'none',
+          };
+        },
+        focus: () => {},
+        CSSStyleSheet: FakeCSSStyleSheet,
+      },
+      fonts: { status: 'loaded', ready: Promise.resolve() },
+      hasFocus: () => false,
+      addEventListener: () => {},
+      createRange: () => ({
+        selectNodeContents: () => {},
+        selectNode: () => {},
+        setStart: () => {},
+        setEnd: () => {},
+        setStartBefore: () => {},
+        setEndAfter: () => {},
+        getBoundingClientRect: () => ({ width: 640, height: 2400, left: 0, right: 640, top: 0, bottom: 2400 }),
+        collapse: () => {},
+      }),
+      createTreeWalker: () => {
+        options?.onTreeWalker?.();
+        return { nextNode: () => null };
+      },
+      getSelection: () => ({
+        rangeCount: 0,
+        removeAllRanges: () => {},
+        addRange: () => {},
+      }),
+    };
+    return { doc, docElement, bodyEl };
+  }
+
+  it('emits one relocate on initial load, deduplicates no-op ResizeObserver renders, and cancels deferred anchor relocate on destroy', async () => {
+    const paginator = new Paginator();
+    paginator.setAttribute('flow', 'scrolled');
+    const relocates: Array<{ reason: string; index: number }> = [];
+    paginator.addEventListener('relocate', (ev) => {
+      relocates.push((ev as CustomEvent<{ reason: string; index: number }>).detail);
+    });
+
+    paginator.open({
+      dir: 'ltr',
+      sections: [{ load: async () => 'blob:https://example.test/ch1', unload: () => {} }],
+    });
+
+    const goToPromise = paginator.goTo({ index: 0, anchor: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const iframe = createdIframes.at(-1)!;
+    const { doc } = buildDocWithImages();
+    iframe.contentDocument = doc;
+    iframe.dispatch('load');
+    await goToPromise;
+
+    // #loadingView suppresses premature onExpand relocate during view.load(), leaving only the navigation relocate.
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.reason).toBe('navigation');
+
+    // Explicit paginator.render() defers no-op scrolled anchor relocate to a single macrotask (not 2 sync relocates).
+    paginator.render();
+    expect(relocates).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relocates).toHaveLength(2);
+    expect(relocates[1]?.reason).toBe('anchor');
+
+    // A no-op ResizeObserver callback with unchanged container geometry must not re-render or emit relocate.
+    for (const cb of resizeCallbacks) cb();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relocates).toHaveLength(2);
+
+    // Destroying immediately after render() cancels the pending deferred anchor relocate cleanly.
+    paginator.render();
+    paginator.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relocates).toHaveLength(2);
+  });
+
+  it('cancels pending deferred anchor-to-0 timer when scrollContent, scrollRangeIntoView, or native scroll moves the container', async () => {
+    const paginator = new Paginator();
+    paginator.setAttribute('flow', 'scrolled');
+    paginator.open({
+      dir: 'ltr',
+      sections: [{ load: async () => 'blob:https://example.test/ch1', unload: () => {} }],
+    });
+
+    const goToPromise = paginator.goTo({ index: 0, anchor: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const iframe = createdIframes.at(-1)!;
+    const { doc } = buildDocWithImages();
+    iframe.contentDocument = doc;
+    iframe.dispatch('load');
+    await goToPromise;
+
+    const container = createdContainers.at(-1)!;
+    container.clientHeight = 480;
+    container.scrollHeight = 2400;
+    container.scrollTop = 0;
+
+    const fakeRange = (top: number, bottom: number) =>
+      ({
+        collapsed: false,
+        getClientRects: () => [{ left: 0, right: 200, top, bottom, width: 200, height: bottom - top }],
+      }) as unknown as Range;
+
+    // 1. scrollContent immediately after render() must not be snapped back to 0 when the deferred timer fires
+    paginator.render();
+    expect(paginator.scrollContent({ delta: 180, instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(180);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(container.scrollTop).toBe(180);
+
+    // 2. scrollRangeIntoView immediately after render() must not be snapped back to 0
+    container.scrollTop = 0;
+    paginator.render();
+    expect(await paginator.scrollRangeIntoView?.(fakeRange(900, 930), { instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(828);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(container.scrollTop).toBe(828);
+
+    // 3. Native container scroll immediately after render() must not be snapped back to 0
+    container.scrollTop = 0;
+    paginator.render();
+    container.scrollTop = 220;
+    container.dispatch('scroll');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(container.scrollTop).toBe(220);
+
+    paginator.destroy();
+  });
+
+  it('short-circuits getVisibleRange when container size is 0 and batches image computed-style reads before writes', async () => {
+    const ops: string[] = [];
+    const img1 = new FakeElement('img');
+    const img2 = new FakeElement('img');
+    const origSet1 = img1.style.setProperty.bind(img1.style);
+    const origSet2 = img2.style.setProperty.bind(img2.style);
+    img1.style.setProperty = (k: string, v: string) => {
+      if (k === 'max-height') ops.push('write:img1');
+      origSet1(k, v);
+    };
+    img2.style.setProperty = (k: string, v: string) => {
+      if (k === 'max-height') ops.push('write:img2');
+      origSet2(k, v);
+    };
+
+    let treeWalkerCalls = 0;
+    const { doc } = buildDocWithImages({
+      images: [{ el: img1 }, { el: img2 }],
+      onTreeWalker: () => {
+        treeWalkerCalls += 1;
+      },
+      onImageStyleRead: (el) => {
+        ops.push(el === img1 ? 'read:img1' : 'read:img2');
+      },
+    });
+
+    const paginator = new Paginator();
+    paginator.setAttribute('flow', 'scrolled');
+    const container = createdContainers.at(-1)!;
+    // Simulate hidden container (0x0) during renderer.open()
+    container.getBoundingClientRect = () => ({ width: 0, height: 0, left: 0, right: 0, top: 0, bottom: 0 });
+
+    paginator.open({
+      dir: 'ltr',
+      sections: [{ load: async () => 'blob:https://example.test/ch1', unload: () => {} }],
+    });
+
+    const goToPromise = paginator.goTo({ index: 0, anchor: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const iframe = createdIframes.at(-1)!;
+    iframe.contentDocument = doc;
+    iframe.dispatch('load');
+    await goToPromise;
+
+    // Hidden 0x0 container must short-circuit #getVisibleRange() without walking the chapter DOM.
+    expect(treeWalkerCalls).toBe(0);
+
+    // All computed-style reads in View.setImageSize() must complete before any inline style writes.
+    expect(ops).toEqual(['read:img1', 'read:img2', 'write:img1', 'write:img2']);
+
+    paginator.destroy();
+  });
+});
+

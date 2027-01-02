@@ -1412,6 +1412,20 @@ export async function validateEpubArchive(
   const limits: ZipArchiveLimits = { ...EPUB_ARCHIVE_LIMITS, ...overrides };
   const violations: ZipViolation[] = [];
   const compressedBytes = bytes.byteLength;
+  const YIELD_SLICE_MS = 8;
+  let lastYieldAt =
+    typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+  const maybeYield = async (): Promise<void> => {
+    if (
+      typeof setTimeout === 'function' &&
+      typeof performance !== 'undefined' &&
+      typeof performance.now === 'function' &&
+      performance.now() - lastYieldAt >= YIELD_SLICE_MS
+    ) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYieldAt = performance.now();
+    }
+  };
 
   if (compressedBytes > limits.maxCompressedBytes) {
     violations.push({
@@ -1543,10 +1557,9 @@ export async function validateEpubArchive(
 
   // Inflate entries in small concurrent batches whose combined worst-case output
   // stays within the remaining archive uncompressed budget.
-  const INFLATE_BATCH_SIZE = 8;
-  const YIELD_SLICE_MS = 30;
+  const INFLATE_BATCH_SIZE = 4;
   let candidateIdx = 0;
-  let lastYieldAt = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+  await maybeYield();
 
   while (candidateIdx < inflateCandidates.length && !abortedEarly) {
     const batchBudgetStart = Math.max(0, limits.maxUncompressedBytes - totalUncompressedBytes);
@@ -1673,20 +1686,13 @@ export async function validateEpubArchive(
     }
 
     // Time-slice yield between batches so throttled devices or large archives do not block >50ms
-    if (
-      !abortedEarly &&
-      candidateIdx < inflateCandidates.length &&
-      typeof setTimeout === 'function' &&
-      typeof performance !== 'undefined' &&
-      typeof performance.now === 'function' &&
-      performance.now() - lastYieldAt >= YIELD_SLICE_MS
-    ) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      lastYieldAt = performance.now();
+    if (!abortedEarly && candidateIdx < inflateCandidates.length) {
+      await maybeYield();
     }
   }
 
   if (!abortedEarly) {
+    await maybeYield();
     violations.push(...validateEpubXmlReferences(validatedEntries, limits));
   }
 

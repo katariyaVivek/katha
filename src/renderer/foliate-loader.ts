@@ -153,6 +153,21 @@ function createValidatedArchiveLoader(
   entries: ReadonlyMap<string, Uint8Array>,
 ): FoliateLoader & { close: () => Promise<void> } {
   let archiveEntries: ReadonlyMap<string, Uint8Array> | null = entries;
+  const LOADER_YIELD_SLICE_MS = 10;
+  let lastYieldAt =
+    typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+
+  const maybeYield = async (): Promise<void> => {
+    if (
+      typeof setTimeout === 'function' &&
+      typeof performance !== 'undefined' &&
+      typeof performance.now === 'function' &&
+      performance.now() - lastYieldAt >= LOADER_YIELD_SLICE_MS
+    ) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYieldAt = performance.now();
+    }
+  };
 
   const lookupEntry = (name: string): Uint8Array | undefined => {
     if (!archiveEntries) return undefined;
@@ -166,12 +181,14 @@ function createValidatedArchiveLoader(
   };
 
   const loadText = async (name: string): Promise<string | null> => {
+    await maybeYield();
     const data = lookupEntry(name);
     if (data === undefined) return null;
     return archiveTextDecoder.decode(data);
   };
 
   const loadBlob = async (name: string, type?: string): Promise<Blob | null> => {
+    await maybeYield();
     const data = lookupEntry(name);
     if (data === undefined) return null;
     const copy = new Uint8Array(data.byteLength);

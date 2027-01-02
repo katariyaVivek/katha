@@ -188,6 +188,33 @@ interface RawSentenceSpan {
 
 const SENTENCE_BOUNDARY_FALLBACK_PATTERN = /[.!?…]["'”’)\]]*\s+/g;
 
+const MAX_SEGMENTER_CACHE_SIZE = 16;
+const sentenceSegmenterCache = new Map<string, Intl.Segmenter>();
+
+function getSentenceSegmenter(language?: string): Intl.Segmenter | null {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') {
+    return null;
+  }
+  const key = normalizeLanguageTag(language) ?? 'en';
+  const cached = sentenceSegmenterCache.get(key);
+  if (cached) {
+    return cached;
+  }
+  try {
+    const segmenter = new Intl.Segmenter(key, { granularity: 'sentence' });
+    if (sentenceSegmenterCache.size >= MAX_SEGMENTER_CACHE_SIZE) {
+      const oldestKey = sentenceSegmenterCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        sentenceSegmenterCache.delete(oldestKey);
+      }
+    }
+    sentenceSegmenterCache.set(key, segmenter);
+    return segmenter;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeLanguageTag(language?: string): string | undefined {
   if (typeof language !== 'string') {
     return undefined;
@@ -243,18 +270,13 @@ export function segmentTextIntoSentences(text: string, language?: string): RawSe
   }
 
   const normalizedLang = normalizeLanguageTag(language);
-
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    try {
-      const segmenter = new Intl.Segmenter(normalizedLang ?? 'en', { granularity: 'sentence' });
-      const result: RawSentenceSpan[] = [];
-      for (const seg of segmenter.segment(text)) {
-        pushTrimmedSpan(result, text, seg.index, seg.index + seg.segment.length);
-      }
-      return result;
-    } catch {
-      // Fall back to deterministic regex scanner
+  const segmenter = getSentenceSegmenter(normalizedLang);
+  if (segmenter) {
+    const result: RawSentenceSpan[] = [];
+    for (const seg of segmenter.segment(text)) {
+      pushTrimmedSpan(result, text, seg.index, seg.index + seg.segment.length);
     }
+    return result;
   }
 
   return segmentSentencesFallback(text);
@@ -419,22 +441,23 @@ export function findSentenceStartOffset(
     target = Math.max(0, prev);
   }
 
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    try {
-      const segmenter = new Intl.Segmenter(language || 'en', { granularity: 'sentence' });
-      let lastStart = 0;
-      for (const seg of segmenter.segment(text)) {
-        const segStart = seg.index;
-        const segEnd = segStart + seg.segment.length;
-        if (target >= segStart && target < segEnd) {
-          return skipLeadingWhitespace(text, segStart, segEnd);
-        }
-        lastStart = segStart;
+  const firstNonWs = skipLeadingWhitespace(text, 0, text.length);
+  if (target <= firstNonWs) {
+    return firstNonWs;
+  }
+
+  const segmenter = getSentenceSegmenter(language);
+  if (segmenter) {
+    let lastStart = 0;
+    for (const seg of segmenter.segment(text)) {
+      const segStart = seg.index;
+      const segEnd = segStart + seg.segment.length;
+      if (target >= segStart && target < segEnd) {
+        return skipLeadingWhitespace(text, segStart, segEnd);
       }
-      return skipLeadingWhitespace(text, lastStart, text.length);
-    } catch {
-      // Fall back to deterministic regex scanner
+      lastStart = segStart;
     }
+    return skipLeadingWhitespace(text, lastStart, text.length);
   }
 
   return findSentenceStartFallback(text, target);
@@ -548,42 +571,117 @@ export function computeSectionCharacterOffset(
   const root = doc.body ?? doc.documentElement;
   if (!root || isNonContentElement(root)) return 0;
 
-  const rawText = collectVisibleRawText(root);
-  if (rawText.length === 0) return 0;
-
-  const trimmed = rawText.trim();
-  const leadingTrim = rawText.length - rawText.trimStart().length;
-
   let rawOffset = 0;
+  let leadingTrim = -1;
+  let lastNonWsRawEnd = 0;
   let found = false;
+  let hasNonWsAfterAnchor = false;
+  let done = false;
+
+  const consumeTextPrefix = (value: string, endExclusive: number): void => {
+    const len = Math.max(0, Math.min(endExclusive, value.length));
+    if (len === 0) return;
+    if (leadingTrim === -1) {
+      for (let i = 0; i < len; i += 1) {
+        if (!/\s/.test(value[i]!)) {
+          leadingTrim = rawOffset + i;
+          break;
+        }
+      }
+    }
+    for (let i = len - 1; i >= 0; i -= 1) {
+      if (!/\s/.test(value[i]!)) {
+        lastNonWsRawEnd = rawOffset + i + 1;
+        break;
+      }
+    }
+    rawOffset += len;
+  };
+
+  const hasNonWsInSlice = (value: string, startInclusive: number): boolean => {
+    for (let i = startInclusive; i < value.length; i += 1) {
+      if (!/\s/.test(value[i]!)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const consumeSubtreeBeforeAnchor = (node: Node): void => {
+    if (isNonContentElement(node)) return;
+    if (node.nodeType === NODE_TYPE_TEXT) {
+      const value = node.nodeValue ?? '';
+      consumeTextPrefix(value, value.length);
+      return;
+    }
+    const children = node.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child) {
+        consumeSubtreeBeforeAnchor(child);
+      }
+    }
+  };
+
+  const checkDoneAfterAnchor = (): void => {
+    if (leadingTrim === -1 || rawOffset <= leadingTrim || rawOffset <= lastNonWsRawEnd) {
+      done = true;
+    }
+  };
 
   const walk = (node: Node): void => {
-    if (found) return;
+    if (done) return;
     if (isNonContentElement(node)) {
-      if (isDescendantOrSelf(node, anchorNode)) {
+      if (!found && isDescendantOrSelf(node, anchorNode)) {
         found = true;
+        checkDoneAfterAnchor();
       }
       return;
     }
-    if (node === anchorNode) {
+    if (!found && node === anchorNode) {
+      found = true;
       if (node.nodeType === NODE_TYPE_TEXT) {
-        const len = (node.nodeValue ?? '').length;
-        rawOffset += Math.max(0, Math.min(anchorOffset, len));
+        const value = node.nodeValue ?? '';
+        const clamped = Math.max(0, Math.min(anchorOffset, value.length));
+        consumeTextPrefix(value, clamped);
+        checkDoneAfterAnchor();
+        if (!done && hasNonWsInSlice(value, clamped)) {
+          hasNonWsAfterAnchor = true;
+          done = true;
+        }
       } else if (node.nodeType === NODE_TYPE_ELEMENT) {
         const children = node.childNodes;
         const limit = Math.max(0, Math.min(anchorOffset, children?.length ?? 0));
         for (let i = 0; i < limit; i += 1) {
           const child = children[i];
           if (child) {
-            rawOffset += measureVisibleTextLength(child);
+            consumeSubtreeBeforeAnchor(child);
           }
         }
+        checkDoneAfterAnchor();
+        if (!done && children) {
+          for (let i = limit; i < children.length; i += 1) {
+            const child = children[i];
+            if (child) {
+              walk(child);
+              if (done) return;
+            }
+          }
+        }
+      } else {
+        checkDoneAfterAnchor();
       }
-      found = true;
       return;
     }
     if (node.nodeType === NODE_TYPE_TEXT) {
-      rawOffset += (node.nodeValue ?? '').length;
+      const value = node.nodeValue ?? '';
+      if (!found) {
+        consumeTextPrefix(value, value.length);
+      } else if (hasNonWsInSlice(value, 0)) {
+        hasNonWsAfterAnchor = true;
+        done = true;
+      }
       return;
     }
     const children = node.childNodes;
@@ -592,18 +690,22 @@ export function computeSectionCharacterOffset(
       const child = children[i];
       if (child) {
         walk(child);
-        if (found) return;
+        if (done) return;
       }
     }
   };
 
   walk(root);
 
-  if (!found) {
+  if (!found || leadingTrim === -1 || rawOffset <= leadingTrim) {
     return 0;
   }
 
-  return Math.max(0, Math.min(rawOffset - leadingTrim, trimmed.length));
+  if (hasNonWsAfterAnchor || rawOffset <= lastNonWsRawEnd) {
+    return rawOffset - leadingTrim;
+  }
+
+  return Math.max(0, lastNonWsRawEnd - leadingTrim);
 }
 
 /**
