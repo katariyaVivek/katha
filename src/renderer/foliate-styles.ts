@@ -1099,9 +1099,26 @@ export interface ReaderStylesManager {
   revoke(): void;
 }
 
+const BASE_READER_STYLE_LAYER = 'katha-reader';
+
+function wrapInBaseLayer(css: string): string {
+  return `@layer ${BASE_READER_STYLE_LAYER} {\n${css}\n}`;
+}
+
+function getConstructableStyleSheetCtor(doc: Document): (new () => CSSStyleSheet) | null {
+  const view = doc.defaultView as (Window & { CSSStyleSheet?: new () => CSSStyleSheet }) | null | undefined;
+  if (!view || typeof view.CSSStyleSheet !== 'function') {
+    return null;
+  }
+  return Array.isArray((doc as Document & { adoptedStyleSheets?: unknown }).adoptedStyleSheets)
+    ? view.CSSStyleSheet
+    : null;
+}
+
 export function createReaderStylesManager(css: string = READER_CONTENT_STYLES): ReaderStylesManager {
   let currentCss = css;
   let readerStylesBlobUrl: string | null = null;
+  const adoptedSheetsByDoc = new WeakMap<Document, CSSStyleSheet>();
 
   const revokeUrl = (url: string | null): void => {
     if (!url) {
@@ -1120,7 +1137,30 @@ export function createReaderStylesManager(css: string = READER_CONTENT_STYLES): 
     revokeUrl(previousUrl);
   };
 
-  const injectIntoDocument = (doc: Document): void => {
+  const tryAdoptIntoDocument = (doc: Document): boolean => {
+    const StyleSheetCtor = getConstructableStyleSheetCtor(doc);
+    if (!StyleSheetCtor) {
+      return false;
+    }
+    try {
+      const existingSheet = adoptedSheetsByDoc.get(doc);
+      if (existingSheet && doc.adoptedStyleSheets.includes(existingSheet)) {
+        return true;
+      }
+      const sheet = new StyleSheetCtor();
+      if (typeof sheet.replaceSync !== 'function') {
+        return false;
+      }
+      sheet.replaceSync(wrapInBaseLayer(currentCss));
+      doc.adoptedStyleSheets = [sheet, ...doc.adoptedStyleSheets];
+      adoptedSheetsByDoc.set(doc, sheet);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const injectFallbackLink = (doc: Document): void => {
     if (!readerStylesBlobUrl || !doc.head || typeof doc.createElementNS !== 'function') {
       return;
     }
@@ -1147,14 +1187,52 @@ export function createReaderStylesManager(css: string = READER_CONTENT_STYLES): 
     }
   };
 
+  const injectIntoDocument = (doc: Document): void => {
+    if (tryAdoptIntoDocument(doc)) {
+      return;
+    }
+    injectFallbackLink(doc);
+  };
+
   const updateStyles = (nextCss: string, docs: readonly Document[] = []): void => {
     currentCss = nextCss;
+    const layeredCss = wrapInBaseLayer(currentCss);
+    const fallbackDocs: Document[] = [];
+
+    for (const doc of docs) {
+      if (!doc) {
+        continue;
+      }
+      const existingSheet = adoptedSheetsByDoc.get(doc);
+      if (
+        existingSheet &&
+        Array.isArray((doc as Document & { adoptedStyleSheets?: unknown }).adoptedStyleSheets) &&
+        doc.adoptedStyleSheets.includes(existingSheet) &&
+        typeof existingSheet.replaceSync === 'function'
+      ) {
+        try {
+          existingSheet.replaceSync(layeredCss);
+          continue;
+        } catch {
+          // Fall through to re-adoption or blob link fallback
+        }
+      }
+      if (tryAdoptIntoDocument(doc)) {
+        continue;
+      }
+      fallbackDocs.push(doc);
+    }
+
+    if (fallbackDocs.length === 0 && docs.length > 0) {
+      return;
+    }
+
     const previousUrl = readerStylesBlobUrl;
     const nextUrl = URL.createObjectURL(new Blob([currentCss], { type: 'text/css' }));
     readerStylesBlobUrl = nextUrl;
 
-    for (const doc of docs) {
-      if (!doc || !doc.head) {
+    for (const doc of fallbackDocs) {
+      if (!doc.head) {
         continue;
       }
       const existing =
@@ -1164,7 +1242,7 @@ export function createReaderStylesManager(css: string = READER_CONTENT_STYLES): 
       if (existing) {
         existing.setAttribute('href', nextUrl);
       } else {
-        injectIntoDocument(doc);
+        injectFallbackLink(doc);
       }
     }
 

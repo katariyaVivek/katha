@@ -382,21 +382,23 @@ body {
 
 main {
   max-width: 44rem;
-  margin: clamp(var(--space-6), 6vh, var(--space-7)) auto;
-  padding: 0 max(clamp(var(--space-4), 4vw, var(--space-6)), env(safe-area-inset-right, 0))
-    env(safe-area-inset-bottom, 0) max(clamp(var(--space-4), 4vw, var(--space-6)), env(safe-area-inset-left, 0));
+  margin: 0 auto;
+  padding: clamp(var(--space-6), 6vh, var(--space-7))
+    max(clamp(var(--space-4), 4vw, var(--space-6)), env(safe-area-inset-right, 0))
+    calc(clamp(var(--space-6), 6vh, var(--space-7)) + env(safe-area-inset-bottom, 0))
+    max(clamp(var(--space-4), 4vw, var(--space-6)), env(safe-area-inset-left, 0));
 }
 
 main.is-reading {
   display: flex;
   flex-direction: column;
   max-width: 72rem;
-  height: calc(100vh - 1rem);
-  height: calc(100dvh - 1rem);
-  min-height: calc(100vh - 1rem);
-  min-height: calc(100dvh - 1rem);
-  margin: var(--space-2) auto;
-  padding: 0 clamp(var(--space-4), 4vw, var(--space-5));
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: var(--space-2) clamp(var(--space-4), 4vw, var(--space-5));
 }
 
 main.is-reading.has-toc-open {

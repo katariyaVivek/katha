@@ -1468,6 +1468,7 @@ export class Loader {
     #cache = new Map()
     #children = new Map()
     #refCount = new Map()
+    #pending = new Map()
     eventTarget = new EventTarget()
     constructor({ loadText, loadBlob, resources }) {
         this.loadText = loadText
@@ -1498,6 +1499,10 @@ export class Loader {
         return url
     }
     ref(href, parent) {
+        if (parent === undefined) {
+            this.#refCount.set(href, this.#refCount.get(href) + 1)
+            return this.#cache.get(href)
+        }
         const childList = this.#children.get(parent)
         if (!childList?.includes(href)) {
             this.#refCount.set(href, this.#refCount.get(href) + 1)
@@ -1542,16 +1547,37 @@ export class Loader {
         if (!allow) return null
 
         const parent = parents.at(-1)
+        const isCircular = parents.includes(href)
         if (this.#cache.has(href)) return this.ref(href, parent)
+
+        while (!isCircular && this.#pending.has(href)) {
+            const result = await this.#pending.get(href)
+            if (this.#cache.has(href)) return this.ref(href, parent)
+            if (!result) return result
+        }
 
         const shouldReplace =
             (isScript || [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(normalizedMediaType))
             // prevent circular references
-            && parents.every(p => p !== href)
-        if (shouldReplace) return this.loadReplaced(item, parents)
-        // NOTE: this can be replaced with `Promise.try()`
-        const tryLoadBlob = Promise.resolve().then(() => this.loadBlob(href))
-        return this.createURL(href, tryLoadBlob, normalizedMediaType || mediaType, parent)
+            && !isCircular
+        const promise = shouldReplace
+            ? this.loadReplaced(item, parents)
+            // NOTE: this can be replaced with `Promise.try()`
+            : this.createURL(
+                href,
+                Promise.resolve().then(() => this.loadBlob(href)),
+                normalizedMediaType || mediaType,
+                parent,
+            )
+
+        if (isCircular) return promise
+
+        this.#pending.set(href, promise)
+        try {
+            return await promise
+        } finally {
+            if (this.#pending.get(href) === promise) this.#pending.delete(href)
+        }
     }
     async loadHref(href, base, parents = []) {
         if (isExternal(href)) return href
@@ -1696,6 +1722,10 @@ export class Loader {
     }
     destroy() {
         for (const url of this.#cache.values()) URL.revokeObjectURL(url)
+        this.#cache.clear()
+        this.#children.clear()
+        this.#refCount.clear()
+        this.#pending.clear()
     }
 }
 
