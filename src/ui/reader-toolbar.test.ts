@@ -844,6 +844,55 @@ describe('ReaderToolbar mobile floating bar', () => {
     expect(desktopTabResult.defaultPrevented).toBe(false);
     expect(dom.getActiveElement()).toBe(moreBtn);
   });
+
+  it('preserves focus when reparenting buttons and moves focus to #more-menu-button when hiding into overflow', () => {
+    const dom = installStubDocument();
+    const mql = stubMatchMedia({
+      '(max-width: 60rem)': false,
+      '(max-width: 699px), (max-height: 30rem)': false,
+    });
+
+    createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const backBtn = dom.elementsById.get('back-to-library')!;
+    const tocBtn = dom.elementsById.get('toc-toggle')!;
+    const searchBtn = dom.elementsById.get('search-toggle')!;
+    const moreBtn = dom.elementsById.get('more-menu-button')!;
+
+    // 1. Desktop -> Narrow: #search-toggle is hidden into overflow -> focus moves to #more-menu-button
+    searchBtn.focus();
+    expect(dom.getActiveElement()).toBe(searchBtn);
+    mql.setMatches('(max-width: 60rem)', true);
+    expect(searchBtn.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+
+    // 2. Narrow -> Desktop -> Mobile: #toc-toggle reparented into floating bar -> stays focused with roving tabIndex 0
+    mql.setMatches('(max-width: 60rem)', false);
+    tocBtn.focus();
+    expect(dom.getActiveElement()).toBe(tocBtn);
+    // Simulate browser dropping focus to null when reparented via append
+    const floatingBar = dom.elementsById.get('reader-floating-bar')!;
+    const origAppend = floatingBar.append.bind(floatingBar);
+    floatingBar.append = (...nodes) => {
+      origAppend(...nodes);
+      dom.setActiveElement(null);
+    };
+    mql.setMatches('(max-width: 699px), (max-height: 30rem)', true);
+    expect(dom.getActiveElement()).toBe(tocBtn);
+    expect(tocBtn.tabIndex).toBe(0);
+
+    // 3. Focus outside managed controls (#back-to-library) is untouched across transitions
+    backBtn.focus();
+    expect(dom.getActiveElement()).toBe(backBtn);
+    mql.setMatches('(max-width: 699px), (max-height: 30rem)', false);
+    expect(dom.getActiveElement()).toBe(backBtn);
+  });
 });
 
 describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {

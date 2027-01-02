@@ -1056,37 +1056,47 @@ export function createReaderView(
 
   const getPanelSheetMeta = (
     key: PanelKey,
-  ): { readonly getEl: () => HTMLElement; readonly label: string; readonly focusInside: () => void } => {
+  ): {
+    readonly getEl: () => HTMLElement;
+    readonly label: string;
+    readonly focusInside: () => void;
+    readonly focusDocked: () => void;
+  } => {
     switch (key) {
       case 'toc':
         return {
           getEl: () => tocPanel.root,
           label: 'Table of contents',
           focusInside: () => bottomSheet.focusFirstControl(),
+          focusDocked: () => tocPanel.focusHeading(),
         };
       case 'settings':
         return {
           getEl: () => typographyPanel.root,
           label: 'Reading settings',
           focusInside: () => bottomSheet.focusFirstControl(),
+          focusDocked: () => typographyPanel.focusHeading?.(),
         };
       case 'search':
         return {
           getEl: () => searchPanel.root,
           label: 'Search in book',
           focusInside: () => searchPanel.focusInput(),
+          focusDocked: () => searchPanel.focusInput(),
         };
       case 'notes':
         return {
           getEl: () => notesPanel.root,
           label: 'Notes',
           focusInside: () => bottomSheet.focusFirstControl(),
+          focusDocked: () => notesPanel.focusHeading(),
         };
       case 'whosWho':
         return {
           getEl: () => whosWhoPanel.root,
           label: "Who's who",
           focusInside: () => bottomSheet.focusFirstControl(),
+          focusDocked: () => whosWhoPanel.focusHeading(),
         };
     }
   };
@@ -1096,9 +1106,36 @@ export function createReaderView(
     if (openKey && chromeHidden) {
       setChromeHidden(false, false);
     }
+    const active =
+      typeof document !== 'undefined' && document.activeElement instanceof Object
+        ? (document.activeElement as HTMLElement)
+        : null;
     if (!openKey || !isNarrowViewport()) {
       if (bottomSheet.isOpen()) {
+        const meta = openKey ? getPanelSheetMeta(openKey) : null;
+        const panelEl = meta?.getEl() ?? null;
+        const wasFocusedInPanel = Boolean(
+          active &&
+            panelEl &&
+            (active === panelEl || (typeof panelEl.contains === 'function' && panelEl.contains(active))),
+        );
+        const wasFocusedInSheetChrome = Boolean(
+          active &&
+            !wasFocusedInPanel &&
+            (active === bottomSheet.closeButton ||
+              active === bottomSheet.expandButton ||
+              active === bottomSheet.root),
+        );
         bottomSheet.close();
+        if (openKey && meta) {
+          if (wasFocusedInPanel && active && typeof active.focus === 'function') {
+            if (typeof document === 'undefined' || document.activeElement !== active) {
+              active.focus({ preventScroll: true });
+            }
+          } else if (wasFocusedInSheetChrome) {
+            meta.focusDocked();
+          }
+        }
       }
       activeSheetPanel = null;
       return;
@@ -1106,6 +1143,10 @@ export function createReaderView(
     if (activeSheetPanel !== openKey || !bottomSheet.isOpen()) {
       const meta = getPanelSheetMeta(openKey);
       const panelEl = meta.getEl();
+      const wasFocusedInPanel = Boolean(
+        active &&
+          (active === panelEl || (typeof panelEl.contains === 'function' && panelEl.contains(active))),
+      );
       activeSheetPanel = openKey;
       bottomSheet.open(panelEl, meta.label, () => {
         const currentEl = meta.getEl();
@@ -1117,6 +1158,10 @@ export function createReaderView(
       });
       if (justOpenedPanel === openKey) {
         meta.focusInside();
+      } else if (wasFocusedInPanel && active && typeof active.focus === 'function') {
+        if (typeof document === 'undefined' || document.activeElement !== active) {
+          active.focus({ preventScroll: true });
+        }
       }
     }
   };
