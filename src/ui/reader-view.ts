@@ -702,6 +702,7 @@ export function createReaderView(
   let chromeHidden = false;
   type PanelKey = 'toc' | 'settings' | 'search' | 'notes' | 'whosWho';
   let activeSheetPanel: PanelKey | null = null;
+  let illustrationClosedSheetPanel: PanelKey | null = null;
 
   const root = document.createElement('section');
   root.id = 'reader-view';
@@ -990,6 +991,27 @@ export function createReaderView(
     else if (openKey === 'search') setSearchOpen(false, { restoreFocus });
     else if (openKey === 'notes') setNotesOpen(false, { restoreFocus });
     else if (openKey === 'whosWho') setWhosWhoOpen(false, { restoreFocus });
+  };
+
+  const focusPanelToggle = (panelKey: PanelKey): void => {
+    if (panelKey === 'toc') toolbar.focusTocToggle();
+    else if (panelKey === 'settings') toolbar.focusSettingsToggle();
+    else if (panelKey === 'search') toolbar.focusSearchToggle();
+    else if (panelKey === 'notes') toolbar.focusNotesToggle();
+    else if (panelKey === 'whosWho') toolbar.focusWhosWhoToggle();
+  };
+
+  const closeBottomSheetForDialog = (): PanelKey | null => {
+    if (!bottomSheet.isOpen() && activeSheetPanel === null) {
+      return null;
+    }
+    const openKey = activeSheetPanel ?? getOpenPanelKey();
+    closeActivePanel(false);
+    if (bottomSheet.isOpen()) {
+      bottomSheet.close();
+    }
+    activeSheetPanel = null;
+    return openKey;
   };
 
   const bottomSheet = createBottomSheet({
@@ -1643,6 +1665,7 @@ export function createReaderView(
     if (root.hidden) {
       return;
     }
+    closeBottomSheetForDialog();
     closeFootnote({ restoreFocus: false });
     if (illustrationOpen) {
       closeIllustration({ restoreFocus: false });
@@ -1692,6 +1715,7 @@ export function createReaderView(
     if (root.hidden) {
       return;
     }
+    closeBottomSheetForDialog();
     closeExternalLink({ restoreFocus: false });
     if (illustrationOpen) {
       closeIllustration({ restoreFocus: false });
@@ -1724,7 +1748,9 @@ export function createReaderView(
       return;
     }
     const previousFocus = illustrationReturnFocusEl;
+    const closedSheetPanel = illustrationClosedSheetPanel;
     illustrationReturnFocusEl = null;
+    illustrationClosedSheetPanel = null;
     illustrationOpen = false;
     illustrationDialog.hide();
     root.classList.remove('has-illustration-open');
@@ -1741,6 +1767,8 @@ export function createReaderView(
             document.contains(previousFocus)));
       if (canFocusPrevious) {
         previousFocus.focus();
+      } else if (closedSheetPanel) {
+        focusPanelToggle(closedSheetPanel);
       } else {
         toolbar.focusIllustrateSceneButton?.();
       }
@@ -1760,6 +1788,7 @@ export function createReaderView(
         : activeEl instanceof HTMLElement
           ? activeEl
           : null;
+    illustrationClosedSheetPanel = closeBottomSheetForDialog();
     illustrationOpen = true;
     illustrationDialog.show(payload);
     root.classList.add('has-illustration-open');

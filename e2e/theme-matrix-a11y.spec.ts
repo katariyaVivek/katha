@@ -1538,4 +1538,265 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
       ).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  test('forced-colors active toolbar, hovered TOC, and hovered Who’s who map controls keep Highlight system colors and opacity 1', async ({
+    page,
+  }) => {
+    const createLargeCastEpub = (): Buffer => {
+      const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:55555555-6666-4777-8888-999999999999</dc:identifier>
+    <dc:title>Harbor Guild</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+      const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: The Guild Hall</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Sea Wall</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+      const names = [
+        'Clara Vance',
+        'Arthur Pendelton',
+        'Beatrice Holloway',
+        'Daniel Mercer',
+        'Eleanor Briggs',
+        'Frederick Hollis',
+        'Grace Lindholm',
+        'Henry Caldwell',
+        'Irene Foster',
+        'Julian Carver',
+        'Katherine Doyle',
+        'Lawrence Sutton',
+        'Margaret Quinn',
+        'Nathaniel Brooks',
+        'Olivia Grant',
+        'Patrick Rowan',
+        'Rebecca Halvorsen',
+        'Samuel Okafor',
+      ];
+      const paragraphs = names
+        .map(
+          (name, idx) =>
+            `<p>${name} greeted ${names[(idx + 1) % names.length]} at the harbor table and spoke quietly with ${name} before dusk.</p>`,
+        )
+        .join('\n    ');
+
+      const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: The Guild Hall</title></head>
+  <body>
+    <h1>Chapter 1: The Guild Hall</h1>
+    ${paragraphs}
+  </body>
+</html>`;
+
+      const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: The Sea Wall</title></head>
+  <body>
+    <h1>Chapter 2: The Sea Wall</h1>
+    <p>Clara Vance walked along the sea wall while Arthur Pendelton rang the evening bell.</p>
+  </body>
+</html>`;
+
+      return buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+      ]);
+    };
+
+    const resolveSystemColor = async (keyword: string): Promise<string> =>
+      page.evaluate((colorKeyword) => {
+        const probe = document.createElement('span');
+        probe.style.forcedColorAdjust = 'none';
+        probe.style.color = colorKeyword;
+        document.body.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, keyword);
+
+    const resolveAuthorTokenRgb = async (tokenName: string): Promise<string> =>
+      page.evaluate((token) => {
+        const probe = document.createElement('span');
+        probe.style.forcedColorAdjust = 'none';
+        probe.style.color = `var(${token})`;
+        document.body.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, tokenName);
+
+    const readControlStyle = async (selector: string) =>
+      page.locator(selector).evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          backgroundColor: cs.backgroundColor,
+          color: cs.color,
+          borderColor: cs.borderTopColor,
+          opacity: Number.parseFloat(cs.opacity || '1'),
+          outlineColor: cs.outlineColor,
+          outlineStyle: cs.outlineStyle,
+          outlineWidth: cs.outlineWidth,
+        };
+      });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'harbor-guild-forced-colors.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createLargeCastEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor Guild' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'Clara Vance greeted Arthur Pendelton');
+
+    // Advance to Chapter 2 so all 18 characters from Chapter 1 are in the no-spoiler read prefix
+    // and the Relationship Map renders #whos-who-map-show-all (> 15 characters).
+    await page.locator('#next-section').click();
+    await waitForChapterFrameWithText(page, 'Clara Vance walked along the sea wall');
+
+    const bookmarkBtn = page.locator('#bookmark-toggle');
+    await bookmarkBtn.click();
+    await expect(bookmarkBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const viewports = [
+      { width: 640, height: 360, label: '640x360' },
+      { width: 1280, height: 720, label: '1280x720' },
+    ] as const;
+
+    for (const viewport of viewports) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+
+      for (const colorScheme of ['dark', 'light'] as const) {
+        await page.emulateMedia({ colorScheme, forcedColors: 'active', reducedMotion: 'no-preference' });
+        await page.evaluate(() => {
+          document.documentElement.removeAttribute('data-theme');
+        });
+
+        const label = `${viewport.label} forced-colors (${colorScheme})`;
+        const highlight = await resolveSystemColor('Highlight');
+        const opaqueHighlight = await resolveSystemColor('rgb(from Highlight r g b / 1)');
+        const highlightText = await resolveSystemColor('HighlightText');
+        const authorPrimaryBg = await resolveAuthorTokenRgb('--button-primary-bg');
+        const authorAccent = await resolveAuthorTokenRgb('--accent');
+
+        // 1. Pressed #bookmark-toggle in .reader-toolbar (resting, hovered, and :focus-visible)
+        await expect(bookmarkBtn).toBeVisible();
+        await expect(bookmarkBtn).toHaveAttribute('aria-pressed', 'true');
+        await page.mouse.move(0, 0);
+
+        const bookmarkRest = await readControlStyle('#bookmark-toggle');
+        expect(bookmarkRest.backgroundColor, `#bookmark-toggle bg must not leak --button-primary-bg in ${label}`).not.toBe(
+          authorPrimaryBg,
+        );
+        expect(bookmarkRest.backgroundColor, `#bookmark-toggle bg in ${label}`).toBe(opaqueHighlight);
+        expect(bookmarkRest.color, `#bookmark-toggle color in ${label}`).toBe(highlightText);
+        expect(bookmarkRest.borderColor, `#bookmark-toggle border in ${label}`).toBe(highlight);
+        expect(bookmarkRest.opacity, `#bookmark-toggle opacity in ${label}`).toBe(1);
+
+        await bookmarkBtn.hover();
+        const bookmarkHover = await readControlStyle('#bookmark-toggle');
+        expect(
+          bookmarkHover.backgroundColor,
+          `hovered #bookmark-toggle bg must not leak --button-primary-bg in ${label}`,
+        ).not.toBe(authorPrimaryBg);
+        expect(bookmarkHover.backgroundColor, `hovered #bookmark-toggle bg in ${label}`).toBe(opaqueHighlight);
+        expect(bookmarkHover.color, `hovered #bookmark-toggle color in ${label}`).toBe(highlightText);
+        expect(bookmarkHover.borderColor, `hovered #bookmark-toggle border in ${label}`).toBe(highlight);
+        expect(bookmarkHover.opacity, `hovered #bookmark-toggle opacity in ${label}`).toBe(1);
+
+        // Verify :focus-visible outline on #bookmark-toggle
+        await bookmarkBtn.focus();
+        await page.keyboard.press('Tab');
+        await page.keyboard.press('Shift+Tab');
+        await expect(bookmarkBtn).toBeFocused();
+        const bookmarkFocus = await readControlStyle('#bookmark-toggle');
+        expect(bookmarkFocus.outlineStyle, `focused #bookmark-toggle outline style in ${label}`).toBe('solid');
+        expect(bookmarkFocus.outlineColor, `focused #bookmark-toggle outline color in ${label}`).toBe(highlight);
+
+        // 2. Hovered active TOC item .toc-button[aria-current='location']
+        await page.locator('#toc-toggle').click();
+        await expect(page.locator('#toc-panel')).toBeVisible();
+
+        const activeTocBtn = page.locator(".toc-button[aria-current='location']");
+        await expect(activeTocBtn).toBeVisible();
+        await activeTocBtn.hover();
+
+        const tocHover = await readControlStyle(".toc-button[aria-current='location']");
+        expect(tocHover.backgroundColor, `hovered active TOC bg must not leak --accent in ${label}`).not.toBe(
+          authorAccent,
+        );
+        expect(tocHover.backgroundColor, `hovered active TOC bg in ${label}`).toBe(opaqueHighlight);
+        expect(tocHover.color, `hovered active TOC color in ${label}`).toBe(highlightText);
+        expect(tocHover.borderColor, `hovered active TOC border in ${label}`).toBe(highlight);
+        expect(tocHover.opacity, `hovered active TOC opacity in ${label}`).toBe(1);
+
+        // Close TOC panel (via bottom-sheet close at compact viewport or #toc-toggle at desktop)
+        const sheetClose = page.locator('#bottom-sheet-close');
+        if (await sheetClose.isVisible()) {
+          await sheetClose.click();
+        } else {
+          await page.locator('#toc-toggle').click();
+        }
+        await expect(page.locator('#toc-panel')).not.toBeVisible();
+
+        // 3. Hovered pressed Who's who map Show all button
+        await toggleWhosWho(page);
+        await expect(page.locator('#whos-who-panel')).toBeVisible();
+        await page.locator('#whos-who-tab-map').click();
+        const showAllBtn = page.locator('#whos-who-map-show-all');
+        await expect(showAllBtn).toBeVisible();
+        if ((await showAllBtn.getAttribute('aria-pressed')) !== 'true') {
+          await showAllBtn.click();
+        }
+        await expect(showAllBtn).toHaveAttribute('aria-pressed', 'true');
+        await showAllBtn.hover();
+
+        const showAllHover = await readControlStyle('#whos-who-map-show-all');
+        expect(showAllHover.backgroundColor, `hovered Show all bg must not leak --accent in ${label}`).not.toBe(
+          authorAccent,
+        );
+        expect(showAllHover.backgroundColor, `hovered Show all bg in ${label}`).toBe(opaqueHighlight);
+        expect(showAllHover.color, `hovered Show all color in ${label}`).toBe(highlightText);
+        expect(showAllHover.borderColor, `hovered Show all border in ${label}`).toBe(highlight);
+        expect(showAllHover.opacity, `hovered Show all opacity in ${label}`).toBe(1);
+
+        // Close Who's who panel before next iteration
+        if (await sheetClose.isVisible()) {
+          await sheetClose.click();
+        } else {
+          await toggleWhosWho(page);
+        }
+        await expect(page.locator('#whos-who-panel')).not.toBeVisible();
+      }
+    }
+  });
 });
