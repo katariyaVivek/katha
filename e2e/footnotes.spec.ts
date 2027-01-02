@@ -200,6 +200,78 @@ test.describe('Docked non-modal footnote dialog', () => {
       .toBe('ref2');
   });
 
+  test('marks background siblings inert and blocks Ctrl+F while #footnote-dialog is open, then restores both on close', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'notes-harbor-modal.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFootnotesEpubFixture(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes from the Harbor' })).toBeVisible();
+    const chapterFrame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
+    const dialog = page.locator('#footnote-dialog');
+    const searchPanel = page.locator('#search-panel');
+
+    await chapterFrame.locator('#ref1').click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toBeFocused();
+
+    // Background siblings (.reader-toolbar, .reader-body, .reader-footer) must be inert while #footnote-dialog is not
+    const openInertState = await page.evaluate(() => {
+      const toolbar = document.querySelector<HTMLElement>('.reader-toolbar');
+      const body = document.querySelector<HTMLElement>('.reader-body');
+      const footer = document.querySelector<HTMLElement>('.reader-footer');
+      const footnoteDialog = document.getElementById('footnote-dialog');
+      const statusBar = document.getElementById('status-bar');
+      return {
+        toolbarInert: Boolean(toolbar && (toolbar.inert || toolbar.hasAttribute('inert'))),
+        bodyInert: Boolean(body && (body.inert || body.hasAttribute('inert'))),
+        footerInert: Boolean(footer && (footer.inert || footer.hasAttribute('inert'))),
+        dialogInert: Boolean(footnoteDialog && (footnoteDialog.inert || footnoteDialog.hasAttribute('inert'))),
+        statusBarInert: Boolean(statusBar && (statusBar.inert || statusBar.hasAttribute('inert'))),
+      };
+    });
+    expect(openInertState.toolbarInert).toBe(true);
+    expect(openInertState.bodyInert).toBe(true);
+    expect(openInertState.footerInert).toBe(true);
+    expect(openInertState.dialogInert).toBe(false);
+    expect(openInertState.statusBarInert).toBe(false);
+
+    // Pressing Ctrl+F inside the open modal dialog must not open #search-panel or steal focus
+    await page.keyboard.press('Control+f');
+    await expect(searchPanel).toBeHidden();
+    const focusStayedInDialog = await page.evaluate(() => {
+      const footnoteDialog = document.getElementById('footnote-dialog');
+      const active = document.activeElement;
+      return Boolean(footnoteDialog && active && (active === footnoteDialog || footnoteDialog.contains(active)));
+    });
+    expect(focusStayedInDialog).toBe(true);
+
+    // Closing via Escape restores background inert state and re-enables Ctrl+F
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    const closedInertState = await page.evaluate(() => {
+      const toolbar = document.querySelector<HTMLElement>('.reader-toolbar');
+      const body = document.querySelector<HTMLElement>('.reader-body');
+      const footer = document.querySelector<HTMLElement>('.reader-footer');
+      return {
+        toolbarInert: Boolean(toolbar && (toolbar.inert || toolbar.hasAttribute('inert'))),
+        bodyInert: Boolean(body && (body.inert || body.hasAttribute('inert'))),
+        footerInert: Boolean(footer && (footer.inert || footer.hasAttribute('inert'))),
+      };
+    });
+    expect(closedInertState.toolbarInert).toBe(false);
+    expect(closedInertState.bodyInert).toBe(false);
+    expect(closedInertState.footerInert).toBe(false);
+
+    await page.keyboard.press('Control+f');
+    await expect(searchPanel).toBeVisible();
+    await expect(page.locator('#search-input')).toBeFocused();
+  });
+
   test('opens cross-chapter endnotes safely with Go to note button and navigates normally for non-footnote links', async ({
     page,
   }) => {
@@ -272,12 +344,13 @@ test.describe('Docked non-modal footnote dialog', () => {
     const chapterFrame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
     const dialog = page.locator('#footnote-dialog');
 
-    // 1. Escape when focus is inside the chapter iframe closes dialog and returns focus to #ref1
+    // 1. While #footnote-dialog is open, background .reader-body is inert; Escape closes dialog and returns focus to #ref1
     await chapterFrame.locator('#ref1').click();
     await expect(dialog).toBeVisible();
-    await chapterFrame.locator('#normal-xref').focus();
+    await expect(page.locator('.reader-body')).toHaveAttribute('inert', '');
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
+    await expect(page.locator('.reader-body')).not.toHaveAttribute('inert');
     await expect
       .poll(async () => chapterFrame.evaluate(() => document.activeElement?.id ?? null))
       .toBe('ref1');
@@ -292,18 +365,24 @@ test.describe('Docked non-modal footnote dialog', () => {
     await expect(dialog).toBeHidden();
     await expect(page.locator('#reader-viewport')).toBeFocused();
 
-    // 3. Changing sections auto-closes open footnote dialog
+    // 3. Background navigation controls are inert while open and work cleanly after closing
     await chapterFrame.locator('#ref1').click();
     await expect(dialog).toBeVisible();
+    await expect(page.locator('.reader-footer')).toHaveAttribute('inert', '');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     await page.getByRole('button', { name: 'Next section' }).click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
     await expect(dialog).toBeHidden();
 
-    // 4. Returning to library auto-closes open footnote dialog
+    // 4. Toolbar is inert while open and returning to library works cleanly after closing
     await page.getByRole('button', { name: 'Previous section' }).click();
     const ch1Reloaded = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
     await ch1Reloaded.locator('#ref1').click();
     await expect(dialog).toBeVisible();
+    await expect(page.locator('.reader-toolbar')).toHaveAttribute('inert', '');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     await page.getByRole('button', { name: 'Back to library' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Katha' })).toBeVisible();
     await expect(dialog).toBeHidden();
@@ -531,7 +610,9 @@ function createOverflowingFootnoteFixture(): Buffer {
       .toBeGreaterThan(afterArrowDown);
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
 
-    // Opening another footnote resets scrollTop to 0
+    // Closing and opening another footnote resets scrollTop to 0
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     await chapterFrame.locator('#ref-short').click();
     await expect(page.locator('#footnote-dialog-heading')).toHaveText('Footnote 2');
     await expect(body).toContainText('Second footnote entry confirming the spring tide measurement.');
